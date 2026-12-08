@@ -1,0 +1,137 @@
+{
+  "name": "tile-desktop",
+  "desktopName": "io.github.doctorxch.TiLeDesktop.desktop",
+  "version": "1.0.0",
+  "description": "TiLe Desktop — Tile-based cross-platform email, calendar, tasks, contacts and AI productivity suite",
+  "author": {
+    "name": "Martin Kurka (DoctorxCH)",
+    "email": "63975987+DoctorxCH@users.noreply.github.com"
+  },
+  "license": "MIT",
+  "homepage": "https://github.com/DoctorxCH/TiLe-Desktop",
+  "repository": {
+    "type": "git",
+    "url": "https://github.com/DoctorxCH/TiLe-Desktop.git"
+  },
+  "bugs": {
+    "url": "https://github.com/DoctorxCH/TiLe-Desktop/issues"
+  },
+  "main": "dist-electron/electron/main.js",
+  "scripts": {
+    "dev": "vite",
+    "build:ui": "vite build",
+    "build:electron": "tsc -p tsconfig.electron.json",
+    "build": "npm run build:ui && npm run build:electron",
+    "start": "npm run build && electron . --ozone-platform-hint=auto --class=io.github.doctorxch.TiLeDesktop",
+    "test": "vitest run",
+    "typecheck": "tsc --noEmit && tsc -p tsconfig.electron.json --noEmit",
+    "pack:linux": "npm run build && electron-builder --linux rpm AppImage",
+    "pack:rpm": "npm run build && electron-builder --linux rpm",
+    "pack:appimage": "npm run build && electron-builder --linux AppImage",
+    "pack:win": "npm run build && electron-builder --win nsis msi"
+  },
+  "dependencies": {
+    "dompurify": "^3.2.6",
+    "imapflow": "^2.12.2",
+    "lucide-react": "^0.511.0",
+    "mailparser": "^3.15.2",
+    "nodemailer": "^10.6.4",
+    "sql.js": "^1.17.0"
+  },
+  "devDependencies": {
+    "@tailwindcss/vite": "^4.3.5",
+    "@types/node": "^24.0.0",
+    "@types/nodemailer": "^7.0.1",
+    "@types/react": "^19.1.6",
+    "@types/react-dom": "^19.1.5",
+    "@types/sql.js": "^1.4.9",
+    "@vitejs/plugin-react": "^5.0.0",
+    "electron": "^45.6.1",
+    "electron-builder": "^26.18.0",
+    "react": "^19.1.0",
+    "react-dom": "^19.1.0",
+    "tailwindcss": "^4.3.5",
+    "typescript": "^5.8.3",
+    "vitest": "^5.1.2"
+  },
+  "build": {
+    "appId": "io.github.doctorxch.TiLeDesktop",
+    "productName": "TiLe Desktop",
+    "executableName": "tile-desktop",
+    "copyright": "Copyright © 2026 Martin Kurka (DoctorxCH)",
+    "directories": {
+      "buildResources": "build",
+      "output": "release"
+    },
+    "files": [
+      "dist/**/*",
+      "dist-electron/**/*",
+      "package.json"
+    ],
+    "extraResources": [
+      {
+        "from": "assets",
+        "to": "assets"
+      },
+      {
+        "from": "locales",
+        "to": "locales"
+      },
+      {
+        "from": "data",
+        "to": "data"
+      }
+    ],
+    "linux": {
+      "target": [
+        "rpm",
+        "AppImage"
+      ],
+      "maintainer": "Martin Kurka (DoctorxCH) <63975987+DoctorxCH@users.noreply.github.com>",
+      "icon": "build/icon.png",
+      "category": "Network;Email;",
+      "executableName": "tile-desktop",
+      "syncDesktopName": true,
+      "desktop": {
+        "entry": {
+          "Name": "TiLe Desktop",
+          "GenericName": "Email & Productivity Suite",
+          "Comment": "Tile-based email client with AI assistant, calendar, tasks, contacts and E2EE",
+          "StartupNotify": "true",
+          "StartupWMClass": "io.github.doctorxch.TiLeDesktop",
+          "Categories": "Network;Email;",
+          "MimeType": "x-scheme-handler/mailto;x-scheme-handler/tile;"
+        }
+      }
+    },
+    "rpm": {
+      "packageName": "tile-desktop",
+      "fpm": [
+        "--rpm-os",
+        "linux"
+      ]
+    },
+    "appImage": {
+      "artifactName": "${productName}-${version}-${arch}.AppImage"
+    },
+    "win": {
+      "target": [
+        "nsis",
+        "msi"
+      ],
+      "icon": "build/icon.ico"
+    },
+    "nsis": {
+      "oneClick": false,
+      "allowToChangeInstallationDirectory": true,
+      "createDesktopShortcut": true,
+      "createStartMenuShortcut": true,
+      "shortcutName": "TiLe Desktop"
+    },
+    "msi": {
+      "oneClick": false,
+      "createDesktopShortcut": true,
+      "createStartMenuShortcut": true
+    }
+  }
+}

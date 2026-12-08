@@ -1,0 +1,98 @@
+name: Build and Verify TiLe Desktop
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+    branches: [main]
+  workflow_dispatch:
+
+jobs:
+  verify:
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Setup Node.js
+        uses: actions/setup-node@v4
+        with:
+          node-version: '22'
+          cache: npm
+
+      - name: Install desktop validation tools
+        run: sudo apt-get update && sudo apt-get install -y desktop-file-utils appstream
+
+      - name: Install dependencies
+        run: npm ci
+
+      - name: Typecheck
+        run: npm run typecheck
+
+      - name: Run unit tests & i18n checks
+        run: npm test
+
+      - name: Validate Linux desktop & AppStream metadata
+        run: |
+          desktop-file-validate data/io.github.doctorxch.TiLeDesktop.desktop
+          appstreamcli validate --no-net data/io.github.doctorxch.TiLeDesktop.metainfo.xml
+
+      - name: Build production bundles
+        run: npm run build
+
+  build-linux:
+    needs: verify
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Setup Node.js
+        uses: actions/setup-node@v4
+        with:
+          node-version: '22'
+          cache: npm
+
+      - name: Install RPM packaging tool
+        run: sudo apt-get update && sudo apt-get install -y rpm
+
+      - name: Install dependencies
+        run: npm ci
+
+      - name: Package Linux (.rpm and .AppImage)
+        run: npm run pack:linux
+
+      - name: Upload Linux artifacts
+        uses: actions/upload-artifact@v4
+        with:
+          name: tile-desktop-linux
+          path: |
+            release/*.rpm
+            release/*.AppImage
+
+  build-windows:
+    needs: verify
+    runs-on: windows-latest
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Setup Node.js
+        uses: actions/setup-node@v4
+        with:
+          node-version: '22'
+          cache: npm
+
+      - name: Install dependencies
+        run: npm ci
+
+      - name: Package Windows (.exe and .msi)
+        run: npm run pack:win
+
+      - name: Upload Windows artifacts
+        uses: actions/upload-artifact@v4
+        with:
+          name: tile-desktop-windows
+          path: |
+            release/*.exe
+            release/*.msi

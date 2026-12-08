@@ -1,0 +1,15 @@
+[Desktop Entry]
+Name=TiLe Desktop
+GenericName=Email & Productivity Suite
+GenericName[de]=E-Mail- & Produktivitäts-Suite
+Comment=Tile-based email client with AI assistant, calendar, tasks, contacts and E2EE
+Comment[de]=Aufgeräumter E-Mail-Client im Kachel-Design mit KI-Assistent, Kalender, Aufgaben, Kontakten und E2EE
+Exec=tile-desktop %U
+Icon=io.github.doctorxch.TiLeDesktop
+Terminal=false
+Type=Application
+Categories=Network;Email;
+MimeType=x-scheme-handler/mailto;x-scheme-handler/tile;
+Keywords=email;mail;imap;smtp;outlook;calendar;tasks;ai;encryption;tile;
+StartupNotify=true
+StartupWMClass=io.github.doctorxch.TiLeDesktop

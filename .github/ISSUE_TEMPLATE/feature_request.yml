@@ -1,0 +1,12 @@
+name: Feature Request
+description: Suggest a new feature or improvement for TiLe Desktop
+title: "[Feature]: "
+labels: ["enhancement"]
+body:
+  - type: textarea
+    id: idea
+    attributes:
+      label: Feature Description
+      description: Describe the improvement or workflow you would like to see in TiLe Desktop.
+    validations:
+      required: true

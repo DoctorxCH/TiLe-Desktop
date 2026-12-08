@@ -1,0 +1,53 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<component type="desktop-application">
+  <id>io.github.doctorxch.TiLeDesktop</id>
+  <metadata_license>CC0-1.0</metadata_license>
+  <project_license>MIT</project_license>
+
+  <name>TiLe Desktop</name>
+  <summary>Tile-based email, calendar, tasks, contacts, and AI productivity client</summary>
+  <summary xml:lang="de">Aufgeräumter E-Mail-, Kalender-, Aufgaben- und KI-Client im Kachel-Design</summary>
+
+  <description>
+    <p>
+      TiLe Desktop brings the Nordic editorial tile design of TiLe to Linux (Fedora Workstation / GNOME Wayland)
+      and Windows 10/11 — combining multi-account IMAP/SMTP and Microsoft Outlook mail with an integrated calendar
+      (CalDAV/ICS), task planner, contact book, AI assistant, and optional RSA-2048/AES-256 end-to-end encryption.
+    </p>
+    <ul>
+      <li>Multi-account IMAP/SMTP and Microsoft 365 / Outlook OAuth2 PKCE support</li>
+      <li>Tile-based Dashboard, 3-pane Desktop Inbox, Smart Thread Grouping, and Rich HTML Composer</li>
+      <li>Integrated Calendar with CalDAV, ICS/Webcal feeds, and .ics email invite RSVP</li>
+      <li>Task manager with natural-language quick-add, subtasks, recurrence, and reminders</li>
+      <li>Optional BYOK AI assistant (Gemini, OpenRouter, OpenAI, Groq, Mistral, Ollama)</li>
+      <li>Local OS-keychain protected credentials and RSA-2048 + AES-256-GCM E2EE</li>
+    </ul>
+  </description>
+
+  <launchable type="desktop-id">io.github.doctorxch.TiLeDesktop.desktop</launchable>
+
+  <url type="homepage">https://github.com/DoctorxCH/TiLe-Desktop</url>
+  <url type="bugtracker">https://github.com/DoctorxCH/TiLe-Desktop/issues</url>
+  <url type="contact">https://github.com/DoctorxCH/TiLe-Desktop/issues/new</url>
+  <url type="donation">https://buymeacoffee.com/doctorxch</url>
+
+  <developer id="io.github.doctorxch">
+    <name>Martin Kurka (DoctorxCH)</name>
+  </developer>
+
+  <categories>
+    <category>Network</category>
+    <category>Email</category>
+    <category>Office</category>
+  </categories>
+
+  <content_rating type="oars-1.1" />
+
+  <releases>
+    <release version="1.0.0" date="2026-12-08">
+      <description>
+        <p>Initial cross-platform desktop release for Linux (Fedora GNOME Wayland) and Windows 10/11.</p>
+      </description>
+    </release>
+  </releases>
+</component>

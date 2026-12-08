@@ -1,0 +1,39 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 512 512" width="512" height="512">
+  <defs>
+    <linearGradient id="tileBg" x1="0%" y1="0%" x2="100%" y2="100%">
+      <stop offset="0%" stop-color="#0F2042" />
+      <stop offset="100%" stop-color="#081226" />
+    </linearGradient>
+    <linearGradient id="cobaltGrad" x1="0%" y1="0%" x2="100%" y2="100%">
+      <stop offset="0%" stop-color="#2563EB" />
+      <stop offset="100%" stop-color="#0F52BA" />
+    </linearGradient>
+    <linearGradient id="skyGrad" x1="0%" y1="0%" x2="100%" y2="100%">
+      <stop offset="0%" stop-color="#38BDF8" />
+      <stop offset="100%" stop-color="#0EA5E9" />
+    </linearGradient>
+    <linearGradient id="emeraldGrad" x1="0%" y1="0%" x2="100%" y2="100%">
+      <stop offset="0%" stop-color="#10B981" />
+      <stop offset="100%" stop-color="#0D9488" />
+    </linearGradient>
+  </defs>
+
+  <!-- Outer Rounded App Tile -->
+  <rect x="24" y="24" width="464" height="464" rx="108" fill="url(#tileBg)" stroke="#1E3A6E" stroke-width="6" />
+
+  <!-- Inner TiLe Monogram Group -->
+  <g transform="translate(116, 116)">
+    <!-- Rounded container clip -->
+    <!-- Top-left Cobalt 'T' piece -->
+    <path d="M 12 0 H 134 V 182 Q 134 198 118 198 H 92 Q 76 198 76 182 V 78 Q 76 62 60 62 H 0 V 12 Q 0 0 12 0 Z" fill="url(#cobaltGrad)" />
+
+    <!-- Top-right Sky-Cyan Flap piece -->
+    <path d="M 150 0 H 268 Q 280 0 280 12 V 62 L 150 192 V 104 H 206 Q 214 104 214 96 V 84 Q 214 76 206 76 H 150 V 0 Z" fill="url(#skyGrad)" />
+
+    <!-- Bottom-left White 'L' Wrap piece -->
+    <path d="M 0 78 H 52 Q 60 78 60 86 V 196 Q 60 214 78 214 H 146 Q 158 214 166 206 L 266 280 H 12 Q 0 280 0 268 V 78 Z" fill="#FFFFFF" />
+
+    <!-- Bottom-right Emerald Envelope Wedge -->
+    <path d="M 188 194 L 280 102 V 264 L 188 194 Z" fill="url(#emeraldGrad)" />
+  </g>
+</svg>
