@@ -2,9 +2,11 @@ import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { ACCOUNT_ID_ALL, ACCOUNT_ID_OUTLOOK, MAIL_FOLDERS, type AppBootstrapData, type AppContact, type AppLanguage, type ComposeDraftState, type EmailMessage, type MailAccount, type MailFolder, type OutgoingAttachment, type ThemeMode, type TileTab, type UserSettings } from '../shared/types';
 import { formatMessage, type LocaleDictionary } from '../shared/i18n';
 import { AboutDialog } from './components/AboutDialog';
+import { AccountSubscriptionDialog } from './components/AccountSubscriptionDialog';
 import { AddAccountDialog } from './components/AddAccountDialog';
 import { BugReportDialog } from './components/BugReportDialog';
 import { CalendarView } from './components/CalendarView';
+import { CommandPalette } from './components/CommandPalette';
 import { ComposeModal } from './components/ComposeModal';
 import { ContactsView } from './components/ContactsView';
 import { DailyReportView } from './components/DailyReportView';
@@ -18,6 +20,7 @@ import { SidebarNav } from './components/SidebarNav';
 import { SupportDialog } from './components/SupportDialog';
 import { TasksView } from './components/TasksView';
 import { I18nContext, createTranslator } from './state/i18nContext';
+import { formatIpcError } from './utils/formatError';
 
 interface PendingSendState {
   params: {
@@ -69,18 +72,21 @@ export function App() {
 
   const [accountDialogOpen, setAccountDialogOpen] = useState(false);
   const [editingAccount, setEditingAccount] = useState<MailAccount | null>(null);
+  const [subscriptionDialogOpen, setSubscriptionDialogOpen] = useState(false);
+  const [subscriptionReason, setSubscriptionReason] = useState<string | null>(null);
 
   const [supportOpen, setSupportOpen] = useState(false);
   const [bugReportOpen, setBugReportOpen] = useState(false);
   const [aboutOpen, setAboutOpen] = useState(false);
   const [shortcutsOpen, setShortcutsOpen] = useState(false);
+  const [commandPaletteOpen, setCommandPaletteOpen] = useState(false);
   const [forceOnboarding, setForceOnboarding] = useState(false);
 
   const [toast, setToast] = useState<{ msg: string; isError?: boolean } | null>(null);
   const toastTimerRef = useRef<number | null>(null);
 
   const showToast = useCallback((msg: string, isError = false) => {
-    setToast({ msg, isError });
+    setToast({ msg: isError ? formatIpcError(msg) : msg, isError });
     if (toastTimerRef.current) window.clearTimeout(toastTimerRef.current);
     toastTimerRef.current = window.setTimeout(() => setToast(null), 4200);
   }, []);
@@ -139,6 +145,40 @@ export function App() {
 
   const language: AppLanguage = data?.settings.appLanguage ?? 'de';
   const t = useMemo(() => createTranslator(language, locales), [language, locales]);
+
+  const openAccountSubscription = useCallback((reason?: string) => {
+    setSubscriptionReason(reason ?? null);
+    setSubscriptionDialogOpen(true);
+  }, []);
+
+  const handleSelectTab = useCallback(
+    (tab: TileTab) => {
+      if (!data) return;
+      const isDe = data.settings.appLanguage === 'de';
+      if ((tab === 'CALENDAR' || tab === 'DIGEST') && !data.hasPlusAccess) {
+        openAccountSubscription(
+          tab === 'CALENDAR'
+            ? isDe
+              ? 'Der Kalender ist ab TiLe Plus verfügbar.'
+              : 'Calendar is available starting with TiLe Plus.'
+            : isDe
+              ? 'Der Tagesbericht ist ab TiLe Plus verfügbar.'
+              : 'Daily Digest is available starting with TiLe Plus.'
+        );
+        return;
+      }
+      if (tab === 'TASKS' && !data.hasProAccess) {
+        openAccountSubscription(
+          isDe
+            ? 'Aufgaben & KI-Aufgabenextraktion sind ab TiLe Pro verfügbar.'
+            : 'Tasks & AI task extraction are available starting with TiLe Pro.'
+        );
+        return;
+      }
+      setSelectedTab(tab);
+    },
+    [data, openAccountSubscription]
+  );
 
   const handleSetLanguage = useCallback(
     async (nextLang: AppLanguage) => {
@@ -231,24 +271,24 @@ export function App() {
       const cleanSubj = /^re:/i.test(email.subject) ? email.subject : `Re: ${email.subject}`;
       const ccAddresses = replyAll
         ? [email.recipients, email.cc]
-            .join(',')
-            .split(/[,;]/)
-            .map((s) => s.trim())
-            .filter(
-              (s) =>
-                s.length > 0 &&
-                s.toLowerCase() !== email.senderEmail.toLowerCase() &&
-                s.toLowerCase() !== email.accountEmail.toLowerCase()
-            )
-            .join(', ')
+          .join(',')
+          .split(/[,;]/)
+          .map((s) => s.trim())
+          .filter(
+            (s) =>
+              s.length > 0 &&
+              s.toLowerCase() !== email.senderEmail.toLowerCase() &&
+              s.toLowerCase() !== email.accountEmail.toLowerCase()
+          )
+          .join(', ')
         : '';
       const quoted = initialBody
         ? initialBody
         : `\n\n--- ${email.senderName || email.senderEmail} ---\n${email.bodyText
-            .split('\n')
-            .slice(0, 12)
-            .map((line) => `> ${line}`)
-            .join('\n')}`;
+          .split('\n')
+          .slice(0, 12)
+          .map((line) => `> ${line}`)
+          .join('\n')}`;
 
       setComposeDraft(
         makeBlankDraft({
@@ -451,6 +491,47 @@ export function App() {
     handleSyncAll,
   ]);
 
+  // Global Ctrl+K / Cmd+K for Command Palette + native menu/tray/mailto events
+  useEffect(() => {
+    const onKeyDown = (e: KeyboardEvent) => {
+      if ((e.ctrlKey || e.metaKey) && e.key.toLowerCase() === 'k') {
+        e.preventDefault();
+        setCommandPaletteOpen((v) => !v);
+      }
+    };
+    window.addEventListener('keydown', onKeyDown);
+
+    const unsubMailto = window.tileApi.onComposeMailtoRequested((payload) => {
+      openNewCompose(payload.to);
+      if (payload.subject || payload.body || payload.cc) {
+        setComposeDraft((prev) =>
+          prev
+            ? {
+              ...prev,
+              to: payload.to || prev.to,
+              cc: payload.cc || prev.cc,
+              subject: payload.subject || prev.subject,
+              body: payload.body || prev.body,
+            }
+            : prev
+        );
+      }
+    });
+
+    const unsubQuick = window.tileApi.onQuickActionRequested((action) => {
+      if (action === 'compose') openNewCompose();
+      else if (action === 'sync') void handleSyncAll();
+      else if (action === 'settings') setSelectedTab('SETTINGS');
+      else if (action === 'command_palette') setCommandPaletteOpen(true);
+    });
+
+    return () => {
+      window.removeEventListener('keydown', onKeyDown);
+      unsubMailto();
+      unsubQuick();
+    };
+  }, [openNewCompose, handleSyncAll]);
+
   // Derived counters for Sidebar
   const unreadByFolder = useMemo(() => {
     const counts: Record<MailFolder, number> = {
@@ -518,6 +599,7 @@ export function App() {
           onOpenSupport={() => setSupportOpen(true)}
           onOpenAbout={() => setAboutOpen(true)}
           onOpenShortcuts={() => setShortcutsOpen(true)}
+          onOpenCommandPalette={() => setCommandPaletteOpen(true)}
           onReopenOnboarding={() => setForceOnboarding(true)}
         />
 
@@ -533,7 +615,11 @@ export function App() {
             openTasksCount={openTasksCount}
             upcomingEventsCount={upcomingEventsCount}
             contactsCount={data.contacts.length}
-            onSelectTab={(tab) => setSelectedTab(tab)}
+            userProfile={data.userProfile}
+            subscriptionTier={data.subscriptionTier}
+            hasPlusAccess={data.hasPlusAccess}
+            hasProAccess={data.hasProAccess}
+            onSelectTab={handleSelectTab}
             onSelectAccount={(accId) => {
               setSelectedAccountId(accId);
               setSelectedTab('INBOX');
@@ -547,6 +633,7 @@ export function App() {
               setEditingAccount(null);
               setAccountDialogOpen(true);
             }}
+            onOpenAccountSubscription={() => openAccountSubscription()}
             onOpenSupport={() => setSupportOpen(true)}
           />
 
@@ -565,6 +652,14 @@ export function App() {
                 onSelectEmail={(id) => setSelectedEmailId(id)}
                 onSyncMore={() => handleSyncAll(data.emails.length)}
                 onAutoSort={async () => {
+                  if (!data.hasPlusAccess) {
+                    openAccountSubscription(
+                      language === 'de'
+                        ? 'Auto-Sortieren ist ab TiLe Plus verfügbar.'
+                        : 'Auto-Sort is available starting with TiLe Plus.'
+                    );
+                    return;
+                  }
                   const res = await window.tileApi.runAutoSort();
                   setData(res.data);
                   showToast(`${res.movedCount} moved`);
@@ -618,7 +713,7 @@ export function App() {
                 contacts={data.contacts}
                 dailyReports={data.dailyReports}
                 settings={data.settings}
-                onNavigateTab={setSelectedTab}
+                onNavigateTab={handleSelectTab}
                 onOpenInboxFolder={(folder) => {
                   setSelectedFolder(folder);
                   setSelectedTab('INBOX');
@@ -718,8 +813,14 @@ export function App() {
                 filterRules={data.filterRules}
                 debugEvents={data.debugEvents}
                 systemInfo={data.systemInfo}
+                userProfile={data.userProfile}
+                subscriptionTier={data.subscriptionTier}
+                hasPlusAccess={data.hasPlusAccess}
+                hasProAccess={data.hasProAccess}
+                weeklyTokenUsage={data.weeklyTokenUsage}
                 onUpdateSettings={handleUpdateSettings}
                 onRefreshData={setData}
+                onOpenAccountSubscription={openAccountSubscription}
                 onOpenAddAccount={() => {
                   setEditingAccount(null);
                   setAccountDialogOpen(true);
@@ -779,6 +880,46 @@ export function App() {
             setEditingAccount(null);
             setAccountDialogOpen(true);
           }}
+        />
+
+        <CommandPalette
+          open={commandPaletteOpen}
+          emails={data.emails}
+          onClose={() => setCommandPaletteOpen(false)}
+          onSelectTab={handleSelectTab}
+          onSelectFolder={(folder) => {
+            setSelectedFolder(folder);
+            setSelectedEmailId(null);
+            setSelectedTab('INBOX');
+          }}
+          onOpenEmail={(emailId) => {
+            const match = data.emails.find((m) => m.id === emailId);
+            if (match) setSelectedFolder(match.folder);
+            setSelectedEmailId(emailId);
+            setSelectedTab('INBOX');
+          }}
+          onComposeNew={() => openNewCompose()}
+          onSyncNow={() => void handleSyncAll()}
+          onCycleTheme={handleCycleTheme}
+          onAddAccount={() => {
+            setEditingAccount(null);
+            setAccountDialogOpen(true);
+          }}
+          onOpenAccountSubscription={() => openAccountSubscription()}
+        />
+
+        <AccountSubscriptionDialog
+          open={subscriptionDialogOpen}
+          reason={subscriptionReason}
+          userProfile={data.userProfile}
+          subscriptionTier={data.subscriptionTier}
+          firebaseConfigured={data.firebaseConfigured}
+          googleAuthConfigured={data.googleAuthConfigured}
+          weeklyTokenUsage={data.weeklyTokenUsage}
+          cloudSyncLastAt={data.cloudSyncLastAt}
+          onClose={() => setSubscriptionDialogOpen(false)}
+          onRefreshData={setData}
+          onShowToast={showToast}
         />
 
         <SupportDialog open={supportOpen} onClose={() => setSupportOpen(false)} qrUrl={assets.qr} />

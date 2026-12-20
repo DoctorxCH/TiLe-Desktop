@@ -27,13 +27,53 @@ export type SecurityType = 'SSL_TLS' | 'STARTTLS';
 
 export type ThemeMode = 'SYSTEM' | 'LIGHT' | 'DARK';
 
-export type AppLanguage = 'de' | 'en';
+export type AppLanguage = 'de' | 'en' | 'sk' | 'es' | 'fr';
 
 export type SwipeAction = 'ARCHIVE' | 'DELETE' | 'MARK_READ' | 'SPAM' | 'STAR';
 
 export type AiTone = 'PROFESSIONAL' | 'FRIENDLY' | 'CONCISE' | 'FORMAL';
 
-export type AiProviderType = 'BYOK_GEMINI' | 'BYOK_OPENROUTER' | 'BYOK_OPENAI';
+export type AiProviderType = 'TILE_PRO_AI' | 'BYOK_OPENROUTER' | 'BYOK_GEMINI' | 'BYOK_OPENAI';
+
+export type SubscriptionTier = 'STANDARD' | 'PLUS' | 'PRO';
+
+export type TileSubscriptionPlanCode =
+  | 'FREE'
+  | 'PLUS_MONTHLY'
+  | 'PLUS_YEARLY'
+  | 'PRO_MONTHLY'
+  | 'PRO_YEARLY';
+
+export interface TileUserProfile {
+  uid: string;
+  email: string;
+  displayName: string;
+  plan: TileSubscriptionPlanCode;
+  requestedPlan: TileSubscriptionPlanCode;
+  subscriptionStatus: string;
+  billingSource: string;
+  planExpiresAt: number | null;
+  redeemedCouponCode: string | null;
+}
+
+export interface WeeklyTokenUsage {
+  usedTokens: number;
+  limitTokens: number;
+  weekKey: string;
+}
+
+export interface CouponRedeemResult {
+  plan: TileSubscriptionPlanCode;
+  message: string;
+}
+
+export interface CloudSyncStatus {
+  lastSyncedAt: number;
+  restoredAccounts: number;
+  restoredRules: number;
+  restoredCalendars: number;
+  direction: 'pushed' | 'pulled' | 'merged' | 'noop';
+}
 
 export type AiLanguageMode = 'AUTO_MAIL' | 'DE' | 'EN';
 
@@ -352,6 +392,8 @@ export interface UserSettings {
   aiDigestPrompt: string;
   aiAutoExtractTasks: boolean;
   aiLanguageMode: AiLanguageMode;
+  weeklyAiTokensUsed: number;
+  weeklyAiTokensWeekKey: string;
 
   appLanguage: AppLanguage;
   themeMode: ThemeMode;
@@ -501,4 +543,12 @@ export interface AppBootstrapData {
   debugEvents: DebugEventEntry[];
   systemInfo: SystemInfoSnapshot;
   systemDarkMode: boolean;
+  userProfile: TileUserProfile | null;
+  subscriptionTier: SubscriptionTier;
+  hasPlusAccess: boolean;
+  hasProAccess: boolean;
+  firebaseConfigured: boolean;
+  googleAuthConfigured: boolean;
+  weeklyTokenUsage: WeeklyTokenUsage;
+  cloudSyncLastAt: number;
 }

@@ -16,6 +16,7 @@ import type {
   UserSettings,
 } from '../../shared/types';
 import { useI18n } from '../state/i18nContext';
+import { formatIpcError, isValidGuid } from '../utils/formatError';
 import { ModalDialog } from './ModalDialog';
 
 interface AddAccountDialogProps {
@@ -27,6 +28,27 @@ interface AddAccountDialogProps {
   onSaved: (nextData: AppBootstrapData) => void;
   onShowToast: (msg: string, isError?: boolean) => void;
 }
+
+interface QuickProvider {
+  id: string;
+  label: string;
+  badge: string;
+  color: string;
+  sampleDomain: string;
+}
+
+const EUROPEAN_QUICK_PROVIDERS: readonly QuickProvider[] = [
+  { id: 'gmail', label: 'Google / Gmail', badge: 'G', color: '#EA4335', sampleDomain: 'gmail.com' },
+  { id: 'bluewin', label: 'Bluewin', badge: 'B', color: '#001155', sampleDomain: 'bluewin.ch' },
+  { id: 'infomaniak', label: 'Infomaniak', badge: 'ik', color: '#0098FF', sampleDomain: 'ik.me' },
+  { id: 'sunrise', label: 'Sunrise', badge: 'S', color: '#DA291C', sampleDomain: 'sunrise.ch' },
+  { id: 'gmx', label: 'GMX', badge: 'G', color: '#1C449B', sampleDomain: 'gmx.ch' },
+  { id: 'webde', label: 'WEB.DE', badge: 'W', color: '#FFCC00', sampleDomain: 'web.de' },
+  { id: 'telekom', label: 'Telekom', badge: 'T', color: '#E20074', sampleDomain: 't-online.de' },
+  { id: 'icloud', label: 'iCloud', badge: 'iC', color: '#3693F3', sampleDomain: 'icloud.com' },
+  { id: 'a1', label: 'A1 Mail', badge: 'A1', color: '#DA291C', sampleDomain: 'a1.net' },
+  { id: 'orange', label: 'Orange', badge: 'O', color: '#FF7900', sampleDomain: 'orange.fr' },
+];
 
 export function AddAccountDialog({
   open,
@@ -41,6 +63,7 @@ export function AddAccountDialog({
 
   const [outlookClientId, setOutlookClientId] = useState('');
   const [connectingOutlook, setConnectingOutlook] = useState(false);
+  const [outlookError, setOutlookError] = useState<string | null>(null);
 
   const [email, setEmail] = useState('');
   const [displayName, setDisplayName] = useState('');
@@ -65,7 +88,10 @@ export function AddAccountDialog({
 
   useEffect(() => {
     if (!open) return;
-    setOutlookClientId(settings.outlookClientId || '');
+    const savedClientId = settings.outlookClientId || '';
+    setOutlookClientId(isValidGuid(savedClientId) ? savedClientId : '');
+    setOutlookError(null);
+    setConnectingOutlook(false);
     setTestResult(null);
     if (editingAccount) {
       setEmail(editingAccount.email);
@@ -152,7 +178,7 @@ export function AddAccountDialog({
       const creds = await window.tileApi.aiScanCredentialsImage();
       if (creds) applyScannedCredentials(creds);
     } catch (err) {
-      onShowToast(err instanceof Error ? err.message : String(err), true);
+      onShowToast(formatIpcError(err), true);
     } finally {
       setScanningImage(false);
     }
@@ -174,26 +200,45 @@ export function AddAccountDialog({
       const creds = await window.tileApi.aiScanCredentialsFromDataUrl(dataUrl);
       applyScannedCredentials(creds);
     } catch (err) {
-      onShowToast(err instanceof Error ? err.message : String(err), true);
+      onShowToast(formatIpcError(err), true);
     } finally {
       setScanningImage(false);
     }
   };
 
   const handleConnectOutlook = async () => {
+    const trimmed = outlookClientId.trim();
+    if (trimmed && !isValidGuid(trimmed)) {
+      const msg = trimmed.includes('@')
+        ? 'Please enter the Azure Application (Client) ID (GUID), not your Outlook email address.'
+        : 'Invalid Client ID format. Expected a GUID (xxxxxxxx-xxxx-xxxx-xxxx-xxxxxxxxxxxx).';
+      setOutlookError(msg);
+      onShowToast(msg, true);
+      return;
+    }
+    setOutlookError(null);
     setConnectingOutlook(true);
     try {
-      const next = await window.tileApi.connectOutlook(outlookClientId.trim() || undefined);
+      const next = await window.tileApi.connectOutlook(trimmed || undefined);
       onSaved(next);
       onClose();
     } catch (err) {
-      onShowToast(err instanceof Error ? err.message : String(err), true);
+      const msg = formatIpcError(err);
+      setOutlookError(msg);
+      onShowToast(msg, true);
     } finally {
       setConnectingOutlook(false);
     }
   };
 
   const handleTest = async () => {
+    if (!editingAccount && !password) {
+      setTestResult({
+        ok: false,
+        msg: 'Please enter a password or app password to test the connection.',
+      });
+      return;
+    }
     setTesting(true);
     setTestResult(null);
     try {
@@ -207,7 +252,7 @@ export function AddAccountDialog({
       });
       setTestResult({ ok: res.success, msg: res.summary });
     } catch (err) {
-      setTestResult({ ok: false, msg: err instanceof Error ? err.message : String(err) });
+      setTestResult({ ok: false, msg: formatIpcError(err) });
     } finally {
       setTesting(false);
     }
@@ -242,7 +287,7 @@ export function AddAccountDialog({
       onSaved(next);
       onClose();
     } catch (err) {
-      onShowToast(err instanceof Error ? err.message : String(err), true);
+      onShowToast(formatIpcError(err), true);
     } finally {
       setSaving(false);
     }
@@ -277,34 +322,86 @@ export function AddAccountDialog({
               <p className="text-sm font-bold">{t('account_dialog.outlook_title')}</p>
               <p style={{ color: 'var(--text-secondary)' }}>{t('account_dialog.outlook_sub')}</p>
               <div className="flex items-center gap-2 flex-wrap pt-1">
-                <input
-                  type="text"
-                  value={outlookClientId}
-                  onChange={(e) => setOutlookClientId(e.target.value)}
-                  placeholder={t('account_dialog.outlook_client_id')}
-                  className="flex-1 min-w-[180px] px-2.5 py-1.5 rounded-xl border text-xs"
-                  style={{
-                    backgroundColor: 'var(--surface)',
-                    borderColor: 'var(--outline)',
-                    color: 'var(--text)',
-                  }}
-                />
                 <button
                   type="button"
                   disabled={connectingOutlook}
                   onClick={() => void handleConnectOutlook()}
-                  className="inline-flex items-center gap-1.5 px-3.5 py-1.5 rounded-xl text-xs font-semibold cursor-pointer disabled:opacity-50"
+                  className="inline-flex items-center gap-1.5 px-4 py-2 rounded-xl text-xs font-semibold cursor-pointer disabled:opacity-50"
                   style={{
                     backgroundColor: 'var(--primary)',
                     color: 'var(--on-primary)',
                   }}
                 >
-                  <MailCheck className="w-3.5 h-3.5" />
+                  <MailCheck className="w-4 h-4" />
                   <span>
                     {connectingOutlook ? t('common.loading') : t('account_dialog.outlook_connect')}
                   </span>
                 </button>
+                {connectingOutlook && (
+                  <button
+                    type="button"
+                    onClick={() => {
+                      setConnectingOutlook(false);
+                      setOutlookError(null);
+                    }}
+                    className="px-3 py-2 rounded-xl border text-xs font-medium cursor-pointer"
+                    style={{ borderColor: 'var(--outline)' }}
+                  >
+                    {t('common.cancel')}
+                  </button>
+                )}
               </div>
+              {outlookError && (
+                <p className="text-[11px] text-red-500 pt-0.5">{outlookError}</p>
+              )}
+            </div>
+          </div>
+        )}
+
+        {/* European Provider Quick-Picker */}
+        {!editingAccount && (
+          <div className="space-y-1.5">
+            <p className="font-semibold text-[11px]" style={{ color: 'var(--text-secondary)' }}>
+              Anbieter schnell auswählen (IMAP)
+            </p>
+            <div className="flex flex-wrap gap-1.5">
+              {EUROPEAN_QUICK_PROVIDERS.map((p) => (
+                <button
+                  key={p.id}
+                  type="button"
+                  onClick={() => {
+                    const preset = detectPresetForEmail(`user@${p.sampleDomain}`);
+                    if (preset) {
+                      setProviderName(preset.providerName);
+                      setImapHost(preset.imapHost);
+                      setImapPort(preset.imapPort);
+                      setImapSecurity(preset.imapSecurity);
+                      setSmtpHost(preset.smtpHost);
+                      setSmtpPort(preset.smtpPort);
+                      setSmtpSecurity(preset.smtpSecurity);
+                      setPresetHintKey(preset.hintKey ?? null);
+                      setShowAdvanced(true);
+                    }
+                  }}
+                  className="inline-flex items-center gap-1.5 px-2.5 py-1.5 rounded-xl border text-[11px] font-semibold cursor-pointer hover:opacity-90"
+                  style={{
+                    backgroundColor: 'var(--bg)',
+                    borderColor:
+                      providerName.toLowerCase().includes(p.id) ||
+                      providerName.toLowerCase() === p.label.toLowerCase()
+                        ? 'var(--primary)'
+                        : 'var(--outline-var)',
+                  }}
+                >
+                  <span
+                    className="w-4 h-4 rounded-md text-[9px] font-extrabold text-white flex items-center justify-center shrink-0"
+                    style={{ backgroundColor: p.color }}
+                  >
+                    {p.badge}
+                  </span>
+                  <span>{p.label}</span>
+                </button>
+              ))}
             </div>
           </div>
         )}

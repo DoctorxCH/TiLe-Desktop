@@ -77,6 +77,17 @@ const api: TileDesktopApi = {
   buildDiagnosticsReport: () => ipcRenderer.invoke('tile:buildDiagnosticsReport'),
   clearDiagnostics: () => ipcRenderer.invoke('tile:clearDiagnostics'),
 
+  authSignInEmail: (email, password) =>
+    ipcRenderer.invoke('tile:authSignInEmail', email, password),
+  authSignUpEmail: (email, password, displayName) =>
+    ipcRenderer.invoke('tile:authSignUpEmail', email, password, displayName),
+  authSignInGoogle: () => ipcRenderer.invoke('tile:authSignInGoogle'),
+  authSignOut: () => ipcRenderer.invoke('tile:authSignOut'),
+  authRefreshProfile: () => ipcRenderer.invoke('tile:authRefreshProfile'),
+  redeemCoupon: (code) => ipcRenderer.invoke('tile:redeemCoupon', code),
+  requestPlanChange: (planCode) => ipcRenderer.invoke('tile:requestPlanChange', planCode),
+  cloudSyncNow: () => ipcRenderer.invoke('tile:cloudSyncNow'),
+
   onDataUpdated: (cb) => {
     const listener = (_evt: Electron.IpcRendererEvent, data: AppBootstrapData) => cb(data);
     ipcRenderer.on('tile:data-updated', listener);
@@ -86,6 +97,22 @@ const api: TileDesktopApi = {
     const listener = (_evt: Electron.IpcRendererEvent, emailId: string) => cb(emailId);
     ipcRenderer.on('tile:open-email', listener);
     return () => ipcRenderer.removeListener('tile:open-email', listener);
+  },
+  onComposeMailtoRequested: (cb) => {
+    const listener = (
+      _evt: Electron.IpcRendererEvent,
+      payload: { to: string; cc?: string; subject?: string; body?: string }
+    ) => cb(payload);
+    ipcRenderer.on('tile:compose-mailto', listener);
+    return () => ipcRenderer.removeListener('tile:compose-mailto', listener);
+  },
+  onQuickActionRequested: (cb) => {
+    const listener = (
+      _evt: Electron.IpcRendererEvent,
+      action: 'compose' | 'sync' | 'settings' | 'command_palette'
+    ) => cb(action);
+    ipcRenderer.on('tile:quick-action', listener);
+    return () => ipcRenderer.removeListener('tile:quick-action', listener);
   },
 };
 

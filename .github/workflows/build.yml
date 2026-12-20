@@ -3,6 +3,7 @@ name: Build and Verify TiLe Desktop
 on:
   push:
     branches: [main]
+    tags: ['v*']
   pull_request:
     branches: [main]
   workflow_dispatch:
@@ -59,7 +60,7 @@ jobs:
       - name: Install dependencies
         run: npm ci
 
-      - name: Package Linux (.rpm and .AppImage)
+      - name: Package Linux (.rpm, .deb and .AppImage)
         run: npm run pack:linux
 
       - name: Upload Linux artifacts
@@ -68,6 +69,7 @@ jobs:
           name: tile-desktop-linux
           path: |
             release/*.rpm
+            release/*.deb
             release/*.AppImage
 
   build-windows:
@@ -96,3 +98,32 @@ jobs:
           path: |
             release/*.exe
             release/*.msi
+
+  build-macos:
+    needs: verify
+    runs-on: macos-latest
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Setup Node.js
+        uses: actions/setup-node@v4
+        with:
+          node-version: '22'
+          cache: npm
+
+      - name: Install dependencies
+        run: npm ci
+
+      - name: Package macOS (.dmg and .zip for Apple Silicon & Intel)
+        env:
+          CSC_IDENTITY_AUTO_DISCOVERY: false
+        run: npm run pack:mac
+
+      - name: Upload macOS artifacts
+        uses: actions/upload-artifact@v4
+        with:
+          name: tile-desktop-macos
+          path: |
+            release/*.dmg
+            release/*.zip

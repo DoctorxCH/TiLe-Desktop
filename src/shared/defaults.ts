@@ -1,4 +1,123 @@
-import type { MailFontOption, UserSettings } from './types';
+import type {
+  MailFontOption,
+  SubscriptionTier,
+  TileSubscriptionPlanCode,
+  TileUserProfile,
+  UserSettings,
+} from './types';
+
+export const PRO_WEEKLY_TOKEN_LIMIT = 100_000;
+
+export interface OpenRouterQuickModel {
+  label: string;
+  modelId: string;
+  provider: string;
+}
+
+export const OPENROUTER_QUICK_MODELS: readonly OpenRouterQuickModel[] = [
+  { label: 'Claude', modelId: 'anthropic/claude-sonnet-4', provider: 'Anthropic' },
+  { label: 'ChatGPT', modelId: 'openai/gpt-4o-mini', provider: 'OpenAI' },
+  { label: 'DeepSeek', modelId: 'deepseek/deepseek-chat-v3-0324', provider: 'DeepSeek' },
+  { label: 'Gemini', modelId: 'google/gemini-2.5-flash', provider: 'Google' },
+] as const;
+
+export interface SubscriptionPlanMeta {
+  code: TileSubscriptionPlanCode;
+  tier: SubscriptionTier;
+  title: string;
+  priceLabel: string;
+  subtitleDe: string;
+  subtitleEn: string;
+}
+
+export const SUBSCRIPTION_PLANS: readonly SubscriptionPlanMeta[] = [
+  {
+    code: 'FREE',
+    tier: 'STANDARD',
+    title: 'TiLe Standard',
+    priceLabel: 'Kostenlos / Free',
+    subtitleDe:
+      'Unbegrenzte Konten, Konversationen, Push, HTML-Editor & Foto-Scan (ohne KI, Kalender, Sortieren & Aufgaben)',
+    subtitleEn:
+      'Unlimited accounts, conversations, push, HTML editor & photo scan (no AI, calendar, auto-sort, or tasks)',
+  },
+  {
+    code: 'PLUS_MONTHLY',
+    tier: 'PLUS',
+    title: 'TiLe Plus (Monatlich)',
+    priceLabel: 'CHF 3.– / Monat',
+    subtitleDe:
+      'Kalender, Auto-Sortieren, Tagesbericht, Basic KI-Einstellungen & eigener OpenRouter API-Key (Claude, ChatGPT, DeepSeek, Gemini)',
+    subtitleEn:
+      'Calendar, auto-sort, daily digest, basic AI settings & own OpenRouter API key (Claude, ChatGPT, DeepSeek, Gemini)',
+  },
+  {
+    code: 'PLUS_YEARLY',
+    tier: 'PLUS',
+    title: 'TiLe Plus (Jährlich)',
+    priceLabel: 'CHF 30.– / Jahr',
+    subtitleDe:
+      '2 Monate gratis · Kalender, Sortieren, Bericht & OpenRouter BYOK (Claude, ChatGPT, DeepSeek, Gemini)',
+    subtitleEn:
+      '2 months free · Calendar, auto-sort, digest & OpenRouter BYOK (Claude, ChatGPT, DeepSeek, Gemini)',
+  },
+  {
+    code: 'PRO_MONTHLY',
+    tier: 'PRO',
+    title: 'TiLe Pro (Monatlich)',
+    priceLabel: 'CHF 5.– / Monat',
+    subtitleDe:
+      "Alles aus Plus + TiLe KI-API (100'000 Input/Output-Tokens/Woche), Aufgaben & erweiterte KI-Einstellungen",
+    subtitleEn:
+      'Everything in Plus + TiLe AI API (100,000 input/output tokens/week), tasks & advanced AI settings',
+  },
+  {
+    code: 'PRO_YEARLY',
+    tier: 'PRO',
+    title: 'TiLe Pro (Jährlich)',
+    priceLabel: 'CHF 50.– / Jahr',
+    subtitleDe:
+      "2 Monate gratis · Alles aus Plus + TiLe KI-API (100'000 Tokens/Woche), Aufgaben & erweiterte KI-Einstellungen",
+    subtitleEn:
+      '2 months free · Everything in Plus + TiLe AI API (100,000 tokens/week), tasks & advanced AI settings',
+  },
+] as const;
+
+export function planCodeToTier(code: string | null | undefined): SubscriptionTier {
+  switch (code) {
+    case 'PLUS_MONTHLY':
+    case 'PLUS_YEARLY':
+      return 'PLUS';
+    case 'PRO_MONTHLY':
+    case 'PRO_YEARLY':
+      return 'PRO';
+    default:
+      return 'STANDARD';
+  }
+}
+
+export function getSubscriptionTierFromProfile(
+  profile: TileUserProfile | null,
+  nowMs = Date.now()
+): SubscriptionTier {
+  if (!profile) return 'STANDARD';
+  if (profile.planExpiresAt != null && profile.planExpiresAt < nowMs) {
+    return 'STANDARD';
+  }
+  if (profile.subscriptionStatus && profile.subscriptionStatus !== 'ACTIVE' && profile.subscriptionStatus !== 'TRIALING') {
+    return 'STANDARD';
+  }
+  return planCodeToTier(profile.plan);
+}
+
+export function getCurrentIsoWeekKey(now = new Date()): string {
+  const date = new Date(Date.UTC(now.getFullYear(), now.getMonth(), now.getDate()));
+  const dayNum = date.getUTCDay() || 7;
+  date.setUTCDate(date.getUTCDate() + 4 - dayNum);
+  const yearStart = new Date(Date.UTC(date.getUTCFullYear(), 0, 1));
+  const weekNo = Math.ceil(((date.getTime() - yearStart.getTime()) / 86_400_000 + 1) / 7);
+  return `${date.getUTCFullYear()}-W${String(weekNo).padStart(2, '0')}`;
+}
 
 export const APP_ID = 'io.github.doctorxch.TiLeDesktop';
 export const APP_NAME = 'TiLe Desktop';
@@ -117,6 +236,8 @@ export const DEFAULT_USER_SETTINGS: UserSettings = {
   aiDigestPrompt: DEFAULT_AI_PROMPTS.DIGEST_PROMPT,
   aiAutoExtractTasks: false,
   aiLanguageMode: 'AUTO_MAIL',
+  weeklyAiTokensUsed: 0,
+  weeklyAiTokensWeekKey: '',
 
   appLanguage: 'de',
   themeMode: 'SYSTEM',

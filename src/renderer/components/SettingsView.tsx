@@ -4,8 +4,10 @@ import {
   Bug,
   Calendar,
   Copy,
+  Crown,
   Edit3,
   Filter,
+  Lock,
   Mail,
   Palette,
   Plus,
@@ -19,9 +21,18 @@ import {
   ACCOUNT_ACCENT_COLORS,
   DEFAULT_AI_PROMPTS,
   MAIL_FONT_FAMILIES,
+  OPENROUTER_QUICK_MODELS,
   parseVipSenders,
 } from '../../shared/defaults';
 import { formatMessage } from '../../shared/i18n';
+import {
+  encodeStructuredRule,
+  formatRuleSummary,
+  type RuleCondition,
+  type RuleField,
+  type RuleLogic,
+  type RuleOperator,
+} from '../../shared/mailCategorizer';
 import {
   MAIL_FOLDERS,
   type AiLanguageMode,
@@ -40,11 +51,15 @@ import {
   type OpenRouterModelInfo,
   type OwnKeyInfo,
   type ReaderTextScale,
+  type SubscriptionTier,
   type SystemInfoSnapshot,
   type ThemeMode,
+  type TileUserProfile,
   type UserSettings,
+  type WeeklyTokenUsage,
 } from '../../shared/types';
 import { useI18n } from '../state/i18nContext';
+import { formatIpcError } from '../utils/formatError';
 import { SecurityCenterView } from './SecurityCenterView';
 import { Switch } from './Switch';
 
@@ -68,8 +83,14 @@ interface SettingsViewProps {
   filterRules: FilterRule[];
   debugEvents: DebugEventEntry[];
   systemInfo: SystemInfoSnapshot;
+  userProfile: TileUserProfile | null;
+  subscriptionTier: SubscriptionTier;
+  hasPlusAccess: boolean;
+  hasProAccess: boolean;
+  weeklyTokenUsage: WeeklyTokenUsage;
   onUpdateSettings: (partial: Partial<UserSettings>) => Promise<void>;
   onRefreshData: (nextData: AppBootstrapData) => void;
+  onOpenAccountSubscription: (reason?: string) => void;
   onOpenAddAccount: () => void;
   onOpenEditAccount: (acc: MailAccount) => void;
   onShowToast: (msg: string, isError?: boolean) => void;
@@ -84,13 +105,20 @@ export function SettingsView({
   filterRules,
   debugEvents,
   systemInfo,
+  userProfile,
+  subscriptionTier,
+  hasPlusAccess,
+  hasProAccess,
+  weeklyTokenUsage,
   onUpdateSettings,
   onRefreshData,
+  onOpenAccountSubscription,
   onOpenAddAccount,
   onOpenEditAccount,
   onShowToast,
 }: SettingsViewProps) {
   const { language, locales, t, setLanguage } = useI18n();
+  const isDe = language === 'de';
   const dict = locales[language] ?? {};
   const fallback = locales.en ?? {};
 
@@ -108,9 +136,12 @@ export function SettingsView({
   const [vipInput, setVipInput] = useState('');
   const vipList = parseVipSenders(settings.vipSendersCsv);
 
-  // Filter Rule inputs
+  // Pro Filter Rule Builder inputs
   const [ruleName, setRuleName] = useState('');
-  const [ruleKeyword, setRuleKeyword] = useState('');
+  const [ruleLogic, setRuleLogic] = useState<RuleLogic>('AND');
+  const [ruleConditions, setRuleConditions] = useState<RuleCondition[]>([
+    { field: 'SENDER', op: 'CONTAINS', value: '' },
+  ]);
   const [ruleTarget, setRuleTarget] = useState<MailFolder>('ARCHIVE');
   const [ruleMarkRead, setRuleMarkRead] = useState(false);
   const [ruleStar, setRuleStar] = useState(false);
@@ -140,8 +171,19 @@ export function SettingsView({
   ];
 
   const handleProviderSwitch = (p: AiProviderType) => {
+    if (p === 'TILE_PRO_AI' && !hasProAccess) {
+      onOpenAccountSubscription(
+        isDe
+          ? "Die integrierte TiLe KI-API (100'000 Tokens/Woche) ist ab TiLe Pro verfügbar."
+          : 'The built-in TiLe AI API (100,000 tokens/week) is available starting with TiLe Pro.'
+      );
+      return;
+    }
     setAiProvider(p);
-    if (p === 'BYOK_GEMINI') {
+    if (p === 'TILE_PRO_AI') {
+      setByokBaseUrl('https://openrouter.ai/api/v1');
+      setByokModel('google/gemini-2.5-flash');
+    } else if (p === 'BYOK_GEMINI') {
       setByokBaseUrl('https://generativelanguage.googleapis.com/v1beta');
       setByokModel('gemini-2.5-flash');
     } else if (p === 'BYOK_OPENROUTER') {
@@ -192,6 +234,59 @@ export function SettingsView({
       <div className="flex-1 overflow-y-auto p-6 space-y-5 min-w-0">
         {section === 'ACCOUNTS' && (
           <div className="space-y-4">
+            {/* TiLe User Account & Subscription card */}
+            <div
+              className="p-4 rounded-2xl border flex items-center justify-between gap-3 flex-wrap"
+              style={{
+                backgroundColor: 'var(--primary-container)',
+                borderColor: 'var(--primary)',
+                color: 'var(--on-primary-container)',
+              }}
+            >
+              <div className="space-y-0.5">
+                <p className="text-sm font-bold flex items-center gap-1.5">
+                  <Crown className="w-4 h-4" />
+                  <span>
+                    {userProfile
+                      ? `${userProfile.displayName || userProfile.email} · ${
+                          subscriptionTier === 'PRO'
+                            ? 'TiLe Pro'
+                            : subscriptionTier === 'PLUS'
+                              ? 'TiLe Plus'
+                              : 'TiLe Standard'
+                        }`
+                      : isDe
+                        ? 'TiLe-Konto & Abo'
+                        : 'TiLe Account & Subscription'}
+                  </span>
+                </p>
+                <p className="text-xs opacity-85">
+                  {userProfile
+                    ? userProfile.email
+                    : isDe
+                      ? 'Melde dich an, um Plus/Pro geräteübergreifend zu nutzen oder einen Gutscheincode einzulösen.'
+                      : 'Sign in to sync Plus/Pro across devices or redeem a coupon code.'}
+                </p>
+              </div>
+              <button
+                type="button"
+                onClick={() => onOpenAccountSubscription()}
+                className="px-4 py-2 rounded-xl text-xs font-semibold cursor-pointer"
+                style={{
+                  backgroundColor: 'var(--primary)',
+                  color: 'var(--on-primary)',
+                }}
+              >
+                {userProfile
+                  ? isDe
+                    ? 'Konto & Abo verwalten'
+                    : 'Manage Account & Plan'
+                  : isDe
+                    ? 'Anmelden / Upgrade'
+                    : 'Sign in / Upgrade'}
+              </button>
+            </div>
+
             <div className="flex items-center justify-between">
               <h2 className="text-base font-bold">{t('settings.cat_accounts')}</h2>
               <button
@@ -545,6 +640,48 @@ export function SettingsView({
         {section === 'AI' && (
           <div className="space-y-4 text-xs">
             <h2 className="text-base font-bold">{t('settings.cat_ai')}</h2>
+
+            {!hasPlusAccess ? (
+              <div
+                className="p-5 rounded-2xl border space-y-3"
+                style={{
+                  backgroundColor: 'var(--surface)',
+                  borderColor: 'var(--primary)',
+                }}
+              >
+                <div className="flex items-center gap-2 text-sm font-bold">
+                  <Lock className="w-4 h-4" style={{ color: 'var(--primary)' }} />
+                  <span>
+                    {isDe
+                      ? 'KI-Funktionen ab TiLe Plus verfügbar'
+                      : 'AI features available starting with TiLe Plus'}
+                  </span>
+                </div>
+                <p style={{ color: 'var(--text-secondary)' }}>
+                  {isDe
+                    ? "Mit TiLe Plus kannst du deinen eigenen OpenRouter API-Key (Claude, ChatGPT, DeepSeek, Gemini) nutzen. Mit TiLe Pro erhältst du zusätzlich die integrierte TiLe KI-API (100'000 Tokens/Woche) und erweiterte Prompt-Einstellungen."
+                    : 'With TiLe Plus you can connect your own OpenRouter API key (Claude, ChatGPT, DeepSeek, Gemini). TiLe Pro adds the built-in TiLe AI API (100,000 tokens/week) and advanced prompt settings.'}
+                </p>
+                <button
+                  type="button"
+                  onClick={() =>
+                    onOpenAccountSubscription(
+                      isDe
+                        ? 'KI-Einstellungen & OpenRouter BYOK sind ab TiLe Plus verfügbar.'
+                        : 'AI settings & OpenRouter BYOK are available starting with TiLe Plus.'
+                    )
+                  }
+                  className="px-4 py-2 rounded-xl font-semibold cursor-pointer"
+                  style={{
+                    backgroundColor: 'var(--primary)',
+                    color: 'var(--on-primary)',
+                  }}
+                >
+                  {isDe ? 'Auf Plus / Pro upgraden oder Gutschein einlösen' : 'Upgrade to Plus / Pro or Redeem Coupon'}
+                </button>
+              </div>
+            ) : (
+              <>
             <div
               className="p-4 rounded-2xl border space-y-3"
               style={{
@@ -564,90 +701,187 @@ export function SettingsView({
                     color: 'var(--text)',
                   }}
                 >
-                  <option value="BYOK_GEMINI">{t('settings.ai_provider_gemini')}</option>
+                  <option value="TILE_PRO_AI">
+                    {isDe
+                      ? "TiLe Pro KI-API (100'000 Tokens/Woche)"
+                      : 'TiLe Pro AI API (100,000 tokens/week)'}
+                    {!hasProAccess ? ' [PRO]' : ''}
+                  </option>
                   <option value="BYOK_OPENROUTER">{t('settings.ai_provider_openrouter')}</option>
+                  <option value="BYOK_GEMINI">{t('settings.ai_provider_gemini')}</option>
                   <option value="BYOK_OPENAI">{t('settings.ai_provider_openai')}</option>
                 </select>
               </div>
 
-              <div>
-                <label className="block font-semibold mb-1">{t('settings.ai_base_url')}</label>
-                <input
-                  type="url"
-                  value={byokBaseUrl}
-                  onChange={(e) => setByokBaseUrl(e.target.value)}
-                  className="w-full px-3 py-2 rounded-xl border"
+              {aiProvider === 'TILE_PRO_AI' ? (
+                <div
+                  className="p-3 rounded-xl border space-y-2.5"
                   style={{
                     backgroundColor: 'var(--bg)',
-                    borderColor: 'var(--outline)',
-                    color: 'var(--text)',
+                    borderColor: 'var(--outline-var)',
                   }}
-                />
-              </div>
-
-              <div>
-                <label className="block font-semibold mb-1">
-                  {t('settings.ai_api_key')}{' '}
-                  {settings.hasByokApiKey ? `(${t('settings.ai_api_key_saved')})` : ''}
-                </label>
-                <input
-                  type="password"
-                  value={byokApiKey}
-                  onChange={(e) => setByokApiKey(e.target.value)}
-                  className="w-full px-3 py-2 rounded-xl border"
-                  style={{
-                    backgroundColor: 'var(--bg)',
-                    borderColor: 'var(--outline)',
-                    color: 'var(--text)',
-                  }}
-                />
-              </div>
-
-              <div>
-                <label className="block font-semibold mb-1">{t('settings.ai_model')}</label>
-                <div className="flex items-center gap-2">
-                  <input
-                    type="text"
-                    value={byokModel}
-                    onChange={(e) => setByokModel(e.target.value)}
-                    list="openrouter-models-datalist"
-                    className="flex-1 px-3 py-2 rounded-xl border"
-                    style={{
-                      backgroundColor: 'var(--bg)',
-                      borderColor: 'var(--outline)',
-                      color: 'var(--text)',
-                    }}
-                  />
-                  {aiProvider === 'BYOK_OPENROUTER' && (
-                    <button
-                      type="button"
-                      onClick={async () => {
-                        try {
-                          const list = await window.tileApi.fetchOpenRouterModels(
-                            byokBaseUrl,
-                            byokApiKey
-                          );
-                          setOpenRouterModels(list);
-                          onShowToast(`${list.length} models loaded`);
-                        } catch (err) {
-                          onShowToast(err instanceof Error ? err.message : String(err), true);
-                        }
+                >
+                  <div className="flex items-center justify-between font-semibold">
+                    <span>
+                      {isDe ? 'Wöchentliches Pro-Kontingent' : 'Weekly Pro Quota'} (
+                      {weeklyTokenUsage.weekKey})
+                    </span>
+                    <span>
+                      {weeklyTokenUsage.usedTokens.toLocaleString('de-CH')} /{' '}
+                      {weeklyTokenUsage.limitTokens.toLocaleString('de-CH')} Tokens
+                    </span>
+                  </div>
+                  <div className="w-full h-2 rounded-full overflow-hidden bg-slate-200 dark:bg-slate-700">
+                    <div
+                      className="h-full rounded-full"
+                      style={{
+                        width: `${Math.min(
+                          100,
+                          Math.round(
+                            (weeklyTokenUsage.usedTokens /
+                              Math.max(1, weeklyTokenUsage.limitTokens)) *
+                              100
+                          )
+                        )}%`,
+                        backgroundColor: '#7C3AED',
                       }}
-                      className="px-3 py-2 rounded-xl border font-semibold cursor-pointer"
-                      style={{ borderColor: 'var(--outline)' }}
-                    >
-                      {t('settings.ai_load_models')}
-                    </button>
-                  )}
+                    />
+                  </div>
+                  <div className="space-y-1">
+                    <p className="text-[11px] font-semibold" style={{ color: 'var(--text-secondary)' }}>
+                      {isDe ? 'Modell (TiLe OpenRouter Pro API):' : 'Model (TiLe OpenRouter Pro API):'}
+                    </p>
+                    <div className="flex items-center gap-1.5 flex-wrap">
+                      {OPENROUTER_QUICK_MODELS.map((qm) => {
+                        const selected =
+                          (byokModel || 'google/gemini-2.5-flash') === qm.modelId;
+                        return (
+                          <button
+                            key={qm.modelId}
+                            type="button"
+                            onClick={() => setByokModel(qm.modelId)}
+                            className="px-2.5 py-1 rounded-full border text-[11px] font-semibold cursor-pointer"
+                            style={{
+                              backgroundColor: selected
+                                ? 'var(--primary-container)'
+                                : 'var(--surface)',
+                              borderColor: selected ? 'var(--primary)' : 'var(--outline)',
+                              color: selected ? 'var(--primary)' : 'var(--text)',
+                            }}
+                          >
+                            {qm.label}
+                          </button>
+                        );
+                      })}
+                    </div>
+                  </div>
                 </div>
-                <datalist id="openrouter-models-datalist">
-                  {openRouterModels.map((m) => (
-                    <option key={m.id} value={m.id}>
-                      {m.name}
-                    </option>
-                  ))}
-                </datalist>
-              </div>
+              ) : (
+                <>
+                  <div>
+                    <label className="block font-semibold mb-1">{t('settings.ai_base_url')}</label>
+                    <input
+                      type="url"
+                      value={byokBaseUrl}
+                      onChange={(e) => setByokBaseUrl(e.target.value)}
+                      className="w-full px-3 py-2 rounded-xl border"
+                      style={{
+                        backgroundColor: 'var(--bg)',
+                        borderColor: 'var(--outline)',
+                        color: 'var(--text)',
+                      }}
+                    />
+                  </div>
+
+                  <div>
+                    <label className="block font-semibold mb-1">
+                      {t('settings.ai_api_key')}{' '}
+                      {settings.hasByokApiKey ? `(${t('settings.ai_api_key_saved')})` : ''}
+                    </label>
+                    <input
+                      type="password"
+                      value={byokApiKey}
+                      onChange={(e) => setByokApiKey(e.target.value)}
+                      className="w-full px-3 py-2 rounded-xl border"
+                      style={{
+                        backgroundColor: 'var(--bg)',
+                        borderColor: 'var(--outline)',
+                        color: 'var(--text)',
+                      }}
+                    />
+                  </div>
+
+                  <div>
+                    <label className="block font-semibold mb-1">{t('settings.ai_model')}</label>
+                    {aiProvider === 'BYOK_OPENROUTER' && (
+                      <div className="flex items-center gap-1.5 flex-wrap mb-2">
+                        {OPENROUTER_QUICK_MODELS.map((qm) => {
+                          const selected = byokModel === qm.modelId;
+                          return (
+                            <button
+                              key={qm.modelId}
+                              type="button"
+                              onClick={() => setByokModel(qm.modelId)}
+                              className="px-2.5 py-1 rounded-full border text-[11px] font-semibold cursor-pointer"
+                              style={{
+                                backgroundColor: selected
+                                  ? 'var(--primary-container)'
+                                  : 'var(--bg)',
+                                borderColor: selected ? 'var(--primary)' : 'var(--outline)',
+                                color: selected ? 'var(--primary)' : 'var(--text)',
+                              }}
+                            >
+                              {qm.label}
+                            </button>
+                          );
+                        })}
+                      </div>
+                    )}
+                    <div className="flex items-center gap-2">
+                      <input
+                        type="text"
+                        value={byokModel}
+                        onChange={(e) => setByokModel(e.target.value)}
+                        list="openrouter-models-datalist"
+                        className="flex-1 px-3 py-2 rounded-xl border"
+                        style={{
+                          backgroundColor: 'var(--bg)',
+                          borderColor: 'var(--outline)',
+                          color: 'var(--text)',
+                        }}
+                      />
+                      {aiProvider === 'BYOK_OPENROUTER' && (
+                        <button
+                          type="button"
+                          onClick={async () => {
+                            try {
+                              const list = await window.tileApi.fetchOpenRouterModels(
+                                byokBaseUrl,
+                                byokApiKey
+                              );
+                              setOpenRouterModels(list);
+                              onShowToast(`${list.length} models loaded`);
+                            } catch (err) {
+                              onShowToast(formatIpcError(err), true);
+                            }
+                          }}
+                          className="px-3 py-2 rounded-xl border font-semibold cursor-pointer"
+                          style={{ borderColor: 'var(--outline)' }}
+                        >
+                          {t('settings.ai_load_models')}
+                        </button>
+                      )}
+                    </div>
+                    <datalist id="openrouter-models-datalist">
+                      {openRouterModels.map((m) => (
+                        <option key={m.id} value={m.id}>
+                          {m.name}
+                        </option>
+                      ))}
+                    </datalist>
+                  </div>
+                </>
+              )}
 
               {aiStatusMsg && (
                 <p className="p-2.5 rounded-xl border" style={{ borderColor: 'var(--outline)' }}>
@@ -669,7 +903,7 @@ export function SettingsView({
                       });
                       setAiStatusMsg(reply);
                     } catch (err) {
-                      setAiStatusMsg(err instanceof Error ? err.message : String(err));
+                      setAiStatusMsg(formatIpcError(err));
                     }
                   }}
                   className="px-3.5 py-2 rounded-xl border font-semibold cursor-pointer"
@@ -680,15 +914,19 @@ export function SettingsView({
                 <button
                   type="button"
                   onClick={async () => {
-                    const next = await window.tileApi.saveByokConfig({
-                      provider: aiProvider,
-                      baseUrl: byokBaseUrl,
-                      plainApiKey: byokApiKey,
-                      modelName: byokModel,
-                    });
-                    onRefreshData(next);
-                    setByokApiKey('');
-                    onShowToast(t('settings.ai_save'));
+                    try {
+                      const next = await window.tileApi.saveByokConfig({
+                        provider: aiProvider,
+                        baseUrl: byokBaseUrl,
+                        plainApiKey: byokApiKey,
+                        modelName: byokModel,
+                      });
+                      onRefreshData(next);
+                      setByokApiKey('');
+                      onShowToast(t('settings.ai_save'));
+                    } catch (err) {
+                      onShowToast(formatIpcError(err), true);
+                    }
                   }}
                   className="px-4 py-2 rounded-xl font-semibold cursor-pointer"
                   style={{
@@ -701,7 +939,49 @@ export function SettingsView({
               </div>
             </div>
 
-            {/* Temperature, length, prompts */}
+            {/* Temperature, length, prompts (PRO only) */}
+            {!hasProAccess ? (
+              <div
+                className="p-4 rounded-2xl border flex items-center justify-between gap-3 flex-wrap"
+                style={{
+                  backgroundColor: 'var(--surface)',
+                  borderColor: 'var(--outline-var)',
+                }}
+              >
+                <div className="space-y-0.5">
+                  <p className="font-bold flex items-center gap-1.5">
+                    <Lock className="w-3.5 h-3.5 text-purple-500" />
+                    <span>
+                      {isDe
+                        ? 'Erweiterte KI-Einstellungen (TiLe Pro)'
+                        : 'Advanced AI Settings (TiLe Pro)'}
+                    </span>
+                  </p>
+                  <p style={{ color: 'var(--text-secondary)' }}>
+                    {isDe
+                      ? 'Temperatur, Ausgabelänge, eigene System-Prompts & Auto-Aufgabenextraktion sind ab TiLe Pro verfügbar.'
+                      : 'Temperature, output length, custom system prompts & auto task extraction require TiLe Pro.'}
+                  </p>
+                </div>
+                <button
+                  type="button"
+                  onClick={() =>
+                    onOpenAccountSubscription(
+                      isDe
+                        ? 'Erweiterte KI-Einstellungen sind ab TiLe Pro verfügbar.'
+                        : 'Advanced AI settings are available starting with TiLe Pro.'
+                    )
+                  }
+                  className="px-3.5 py-1.5 rounded-xl font-semibold cursor-pointer"
+                  style={{
+                    backgroundColor: '#7C3AED',
+                    color: '#FFFFFF',
+                  }}
+                >
+                  TiLe Pro
+                </button>
+              </div>
+            ) : (
             <div
               className="p-4 rounded-2xl border space-y-3"
               style={{
@@ -866,6 +1146,9 @@ export function SettingsView({
                 {t('settings.ai_prompts_reset')}
               </button>
             </div>
+            )}
+              </>
+            )}
           </div>
         )}
 
@@ -960,6 +1243,40 @@ export function SettingsView({
         {section === 'SORT' && (
           <div className="space-y-4 text-xs">
             <h2 className="text-base font-bold">{t('settings.cat_sort')}</h2>
+            {!hasPlusAccess && (
+              <div
+                className="p-3.5 rounded-2xl border flex items-center justify-between gap-3 flex-wrap"
+                style={{
+                  backgroundColor: 'var(--primary-container)',
+                  borderColor: 'var(--primary)',
+                  color: 'var(--on-primary-container)',
+                }}
+              >
+                <span className="font-semibold flex items-center gap-1.5">
+                  <Lock className="w-3.5 h-3.5" />
+                  {isDe
+                    ? 'Auto-Sortieren ist ab TiLe Plus verfügbar.'
+                    : 'Auto-Sort is available starting with TiLe Plus.'}
+                </span>
+                <button
+                  type="button"
+                  onClick={() =>
+                    onOpenAccountSubscription(
+                      isDe
+                        ? 'Auto-Sortieren ist ab TiLe Plus verfügbar.'
+                        : 'Auto-Sort is available starting with TiLe Plus.'
+                    )
+                  }
+                  className="px-3 py-1 rounded-xl font-semibold cursor-pointer"
+                  style={{
+                    backgroundColor: 'var(--primary)',
+                    color: 'var(--on-primary)',
+                  }}
+                >
+                  TiLe Plus
+                </button>
+              </div>
+            )}
             <div
               className="p-4 rounded-2xl border space-y-2.5"
               style={{
@@ -968,37 +1285,99 @@ export function SettingsView({
               }}
             >
               <Switch
-                checked={settings.autoSortEnabled}
-                onChange={(v) => void onUpdateSettings({ autoSortEnabled: v })}
+                checked={hasPlusAccess && settings.autoSortEnabled}
+                onChange={(v) => {
+                  if (!hasPlusAccess) {
+                    onOpenAccountSubscription(
+                      isDe
+                        ? 'Auto-Sortieren ist ab TiLe Plus verfügbar.'
+                        : 'Auto-Sort is available starting with TiLe Plus.'
+                    );
+                    return;
+                  }
+                  void onUpdateSettings({ autoSortEnabled: v });
+                }}
                 label={t('settings.sort_enabled')}
               />
               <Switch
-                checked={settings.autoMoveSpam}
-                onChange={(v) => void onUpdateSettings({ autoMoveSpam: v })}
+                checked={hasPlusAccess && settings.autoMoveSpam}
+                onChange={(v) => {
+                  if (!hasPlusAccess) {
+                    onOpenAccountSubscription(
+                      isDe
+                        ? 'Auto-Sortieren ist ab TiLe Plus verfügbar.'
+                        : 'Auto-Sort is available starting with TiLe Plus.'
+                    );
+                    return;
+                  }
+                  void onUpdateSettings({ autoMoveSpam: v });
+                }}
                 label={t('settings.sort_spam')}
               />
               <Switch
-                checked={settings.autoMoveOffers}
-                onChange={(v) => void onUpdateSettings({ autoMoveOffers: v })}
+                checked={hasPlusAccess && settings.autoMoveOffers}
+                onChange={(v) => {
+                  if (!hasPlusAccess) {
+                    onOpenAccountSubscription(
+                      isDe
+                        ? 'Auto-Sortieren ist ab TiLe Plus verfügbar.'
+                        : 'Auto-Sort is available starting with TiLe Plus.'
+                    );
+                    return;
+                  }
+                  void onUpdateSettings({ autoMoveOffers: v });
+                }}
                 label={t('settings.sort_offers')}
               />
               <Switch
-                checked={settings.autoMoveNewsletter}
-                onChange={(v) => void onUpdateSettings({ autoMoveNewsletter: v })}
+                checked={hasPlusAccess && settings.autoMoveNewsletter}
+                onChange={(v) => {
+                  if (!hasPlusAccess) {
+                    onOpenAccountSubscription(
+                      isDe
+                        ? 'Auto-Sortieren ist ab TiLe Plus verfügbar.'
+                        : 'Auto-Sort is available starting with TiLe Plus.'
+                    );
+                    return;
+                  }
+                  void onUpdateSettings({ autoMoveNewsletter: v });
+                }}
                 label={t('settings.sort_newsletter')}
               />
               <Switch
-                checked={settings.useAiClassification}
-                onChange={(v) => void onUpdateSettings({ useAiClassification: v })}
+                checked={hasPlusAccess && settings.useAiClassification}
+                onChange={(v) => {
+                  if (!hasPlusAccess) {
+                    onOpenAccountSubscription(
+                      isDe
+                        ? 'KI-Sortierung ist ab TiLe Plus verfügbar.'
+                        : 'AI classification is available starting with TiLe Plus.'
+                    );
+                    return;
+                  }
+                  void onUpdateSettings({ useAiClassification: v });
+                }}
                 label={t('settings.sort_ai')}
               />
 
               <button
                 type="button"
                 onClick={async () => {
-                  const res = await window.tileApi.runAutoSort();
-                  onRefreshData(res.data);
-                  onShowToast(`${res.movedCount} moved`);
+                  if (!hasPlusAccess) {
+                    onOpenAccountSubscription(
+                      isDe
+                        ? 'Auto-Sortieren ist ab TiLe Plus verfügbar.'
+                        : 'Auto-Sort is available starting with TiLe Plus.'
+                    );
+                    return;
+                  }
+                  try {
+                    const res = await window.tileApi.runAutoSort();
+                    onRefreshData(res.data);
+                    onShowToast(`${res.movedCount} moved`);
+                  } catch (err) {
+                    onShowToast(formatIpcError(err), true);
+                  }
                 }}
                 className="px-3.5 py-2 rounded-xl border font-semibold cursor-pointer"
                 style={{ borderColor: 'var(--outline)' }}
@@ -1007,7 +1386,7 @@ export function SettingsView({
               </button>
             </div>
 
-            {/* Filter Rules */}
+            {/* Pro Rules Builder (UND / ODER) */}
             <div
               className="p-4 rounded-2xl border space-y-3"
               style={{
@@ -1015,101 +1394,335 @@ export function SettingsView({
                 borderColor: 'var(--outline-var)',
               }}
             >
-              <h3 className="text-sm font-bold">
-                {formatMessage(dict, fallback, 'settings.sort_rules_title', {
-                  count: filterRules.length,
-                })}
-              </h3>
-
-              <div className="grid grid-cols-1 sm:grid-cols-3 gap-2">
-                <input
-                  type="text"
-                  placeholder={t('settings.rule_name')}
-                  value={ruleName}
-                  onChange={(e) => setRuleName(e.target.value)}
-                  className="px-3 py-2 rounded-xl border"
-                  style={{
-                    backgroundColor: 'var(--bg)',
-                    borderColor: 'var(--outline)',
-                    color: 'var(--text)',
-                  }}
-                />
-                <input
-                  type="text"
-                  placeholder={t('settings.rule_keyword')}
-                  value={ruleKeyword}
-                  onChange={(e) => setRuleKeyword(e.target.value)}
-                  className="px-3 py-2 rounded-xl border"
-                  style={{
-                    backgroundColor: 'var(--bg)',
-                    borderColor: 'var(--outline)',
-                    color: 'var(--text)',
-                  }}
-                />
-                <select
-                  value={ruleTarget}
-                  onChange={(e) => setRuleTarget(e.target.value as MailFolder)}
-                  className="px-3 py-2 rounded-xl border"
-                  style={{
-                    backgroundColor: 'var(--bg)',
-                    borderColor: 'var(--outline)',
-                    color: 'var(--text)',
-                  }}
-                >
-                  {MAIL_FOLDERS.map((f) => (
-                    <option key={f} value={f}>
-                      {t(`folder.${f}`)}
-                    </option>
-                  ))}
-                </select>
+              <div className="flex items-center justify-between gap-2 flex-wrap">
+                <h3 className="text-sm font-bold flex items-center gap-2">
+                  <span>
+                    {formatMessage(dict, fallback, 'settings.sort_rules_title', {
+                      count: filterRules.length,
+                    })}
+                  </span>
+                  <span
+                    className="px-2 py-0.5 rounded-full text-[10px] font-bold"
+                    style={{ backgroundColor: '#7C3AED22', color: '#7C3AED' }}
+                  >
+                    PRO
+                  </span>
+                </h3>
+                {!hasProAccess && (
+                  <button
+                    type="button"
+                    onClick={() =>
+                      onOpenAccountSubscription(
+                        isDe
+                          ? 'Erweiterte Mail-Regeln (UND / ODER) sind ab TiLe Pro verfügbar.'
+                          : 'Advanced Mail Rules (AND / OR) are available starting with TiLe Pro.'
+                      )
+                    }
+                    className="px-3 py-1 rounded-xl font-semibold cursor-pointer"
+                    style={{ backgroundColor: '#7C3AED', color: '#FFFFFF' }}
+                  >
+                    TiLe Pro
+                  </button>
+                )}
               </div>
 
-              <div className="flex items-center gap-4 flex-wrap">
-                <Switch
-                  checked={ruleMarkRead}
-                  onChange={setRuleMarkRead}
-                  label={t('settings.rule_mark_read')}
-                />
-                <Switch checked={ruleStar} onChange={setRuleStar} label={t('settings.rule_star')} />
-                <Switch checked={ruleMute} onChange={setRuleMute} label={t('settings.rule_mute')} />
-                <button
-                  type="button"
-                  onClick={async () => {
-                    if (!ruleKeyword.trim()) return;
-                    const next = await window.tileApi.addFilterRule({
-                      name: ruleName.trim() || ruleKeyword.trim(),
-                      keywordOrDomain: ruleKeyword.trim(),
-                      targetFolder: ruleTarget,
-                      markAsRead: ruleMarkRead,
-                      starEmail: ruleStar,
-                      mutePush: ruleMute,
-                    });
-                    onRefreshData(next);
-                    setRuleName('');
-                    setRuleKeyword('');
-                  }}
-                  className="px-3.5 py-2 rounded-xl font-semibold cursor-pointer"
-                  style={{
-                    backgroundColor: 'var(--primary)',
-                    color: 'var(--on-primary)',
-                  }}
-                >
-                  {t('settings.rule_add')}
-                </button>
-              </div>
+              {!hasProAccess ? (
+                <p style={{ color: 'var(--text-secondary)' }}>
+                  {isDe
+                    ? 'Erstelle eigene UND/ODER-Regeln für Absender, Betreff, Inhalt, Empfänger oder Anhänge — automatisch synchronisiert zwischen Android und Desktop.'
+                    : 'Create custom AND/OR rules for sender, subject, body, recipient, or attachments — synced automatically between Android and Desktop.'}
+                </p>
+              ) : (
+                <>
+                  <div className="grid grid-cols-1 sm:grid-cols-2 gap-2">
+                    <input
+                      type="text"
+                      placeholder={isDe ? 'Regelname (z. B. Post Pakete)' : 'Rule name (e.g. Post parcels)'}
+                      value={ruleName}
+                      onChange={(e) => setRuleName(e.target.value)}
+                      className="px-3 py-2 rounded-xl border"
+                      style={{
+                        backgroundColor: 'var(--bg)',
+                        borderColor: 'var(--outline)',
+                        color: 'var(--text)',
+                      }}
+                    />
+                    <select
+                      value={ruleTarget}
+                      onChange={(e) => setRuleTarget(e.target.value as MailFolder)}
+                      className="px-3 py-2 rounded-xl border"
+                      style={{
+                        backgroundColor: 'var(--bg)',
+                        borderColor: 'var(--outline)',
+                        color: 'var(--text)',
+                      }}
+                    >
+                      {MAIL_FOLDERS.map((f) => (
+                        <option key={f} value={f}>
+                          → {t(`folder.${f}`)}
+                        </option>
+                      ))}
+                    </select>
+                  </div>
+
+                  {/* AND / OR combinator */}
+                  <div className="flex items-center gap-2 flex-wrap">
+                    <span className="font-semibold" style={{ color: 'var(--text-secondary)' }}>
+                      {isDe ? 'Verknüpfung:' : 'Match:'}
+                    </span>
+                    {(['AND', 'OR'] as const).map((logic) => (
+                      <button
+                        key={logic}
+                        type="button"
+                        onClick={() => setRuleLogic(logic)}
+                        className="px-3 py-1 rounded-full border text-[11px] font-bold cursor-pointer"
+                        style={{
+                          backgroundColor:
+                            ruleLogic === logic ? 'var(--primary-container)' : 'var(--bg)',
+                          borderColor:
+                            ruleLogic === logic ? 'var(--primary)' : 'var(--outline)',
+                          color: ruleLogic === logic ? 'var(--primary)' : 'var(--text-secondary)',
+                        }}
+                      >
+                        {logic === 'AND'
+                          ? isDe
+                            ? 'Alle Bedingungen (UND)'
+                            : 'All conditions (AND)'
+                          : isDe
+                            ? 'Mindestens eine (ODER)'
+                            : 'Any condition (OR)'}
+                      </button>
+                    ))}
+                  </div>
+
+                  {/* Condition rows */}
+                  <div className="space-y-2">
+                    {ruleConditions.map((cond, idx) => (
+                      <div
+                        key={idx}
+                        className="grid grid-cols-1 sm:grid-cols-[140px_140px_1fr_auto] gap-2 items-center"
+                      >
+                        <select
+                          value={cond.field}
+                          onChange={(e) => {
+                            const field = e.target.value as RuleField;
+                            setRuleConditions((prev) =>
+                              prev.map((c, i) =>
+                                i === idx
+                                  ? {
+                                      ...c,
+                                      field,
+                                      value: field === 'HAS_ATTACHMENT' ? 'true' : c.value,
+                                    }
+                                  : c
+                              )
+                            );
+                          }}
+                          className="px-2.5 py-2 rounded-xl border"
+                          style={{
+                            backgroundColor: 'var(--bg)',
+                            borderColor: 'var(--outline)',
+                            color: 'var(--text)',
+                          }}
+                        >
+                          <option value="SENDER">{isDe ? 'Absender' : 'Sender'}</option>
+                          <option value="SUBJECT">{isDe ? 'Betreff' : 'Subject'}</option>
+                          <option value="BODY">{isDe ? 'Inhalt' : 'Body'}</option>
+                          <option value="RECIPIENT">{isDe ? 'Empfänger' : 'Recipient'}</option>
+                          <option value="ANY">{isDe ? 'Überall' : 'Anywhere'}</option>
+                          <option value="HAS_ATTACHMENT">{isDe ? 'Anhang' : 'Attachment'}</option>
+                        </select>
+
+                        {cond.field === 'HAS_ATTACHMENT' ? (
+                          <select
+                            value={cond.value || 'true'}
+                            onChange={(e) =>
+                              setRuleConditions((prev) =>
+                                prev.map((c, i) =>
+                                  i === idx ? { ...c, op: 'EQUALS', value: e.target.value } : c
+                                )
+                              )
+                            }
+                            className="px-2.5 py-2 rounded-xl border sm:col-span-2"
+                            style={{
+                              backgroundColor: 'var(--bg)',
+                              borderColor: 'var(--outline)',
+                              color: 'var(--text)',
+                            }}
+                          >
+                            <option value="true">{isDe ? 'Hat Anhang' : 'Has attachment'}</option>
+                            <option value="false">{isDe ? 'Kein Anhang' : 'No attachment'}</option>
+                          </select>
+                        ) : (
+                          <>
+                            <select
+                              value={cond.op}
+                              onChange={(e) =>
+                                setRuleConditions((prev) =>
+                                  prev.map((c, i) =>
+                                    i === idx ? { ...c, op: e.target.value as RuleOperator } : c
+                                  )
+                                )
+                              }
+                              className="px-2.5 py-2 rounded-xl border"
+                              style={{
+                                backgroundColor: 'var(--bg)',
+                                borderColor: 'var(--outline)',
+                                color: 'var(--text)',
+                              }}
+                            >
+                              <option value="CONTAINS">{isDe ? 'enthält' : 'contains'}</option>
+                              <option value="NOT_CONTAINS">
+                                {isDe ? 'enthält nicht' : 'does not contain'}
+                              </option>
+                              <option value="EQUALS">{isDe ? 'ist genau' : 'equals'}</option>
+                              <option value="STARTS_WITH">
+                                {isDe ? 'beginnt mit' : 'starts with'}
+                              </option>
+                              <option value="ENDS_WITH">
+                                {isDe ? 'endet mit' : 'ends with'}
+                              </option>
+                            </select>
+                            <input
+                              type="text"
+                              placeholder={
+                                isDe ? 'z. B. @post.ch oder Rechnung' : 'e.g. @domain.com or invoice'
+                              }
+                              value={cond.value}
+                              onChange={(e) =>
+                                setRuleConditions((prev) =>
+                                  prev.map((c, i) =>
+                                    i === idx ? { ...c, value: e.target.value } : c
+                                  )
+                                )
+                              }
+                              className="px-3 py-2 rounded-xl border"
+                              style={{
+                                backgroundColor: 'var(--bg)',
+                                borderColor: 'var(--outline)',
+                                color: 'var(--text)',
+                              }}
+                            />
+                          </>
+                        )}
+
+                        {ruleConditions.length > 1 && (
+                          <button
+                            type="button"
+                            onClick={() =>
+                              setRuleConditions((prev) => prev.filter((_, i) => i !== idx))
+                            }
+                            className="p-2 rounded-xl border text-red-500 cursor-pointer"
+                            style={{ borderColor: 'var(--outline)' }}
+                            title={t('common.delete')}
+                          >
+                            <Trash2 className="w-3.5 h-3.5" />
+                          </button>
+                        )}
+                      </div>
+                    ))}
+
+                    <button
+                      type="button"
+                      onClick={() =>
+                        setRuleConditions((prev) => [
+                          ...prev,
+                          { field: 'SUBJECT', op: 'CONTAINS', value: '' },
+                        ])
+                      }
+                      className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-xl border text-[11px] font-semibold cursor-pointer"
+                      style={{ borderColor: 'var(--outline)' }}
+                    >
+                      <Plus className="w-3.5 h-3.5" />
+                      <span>
+                        {isDe
+                          ? `+ Zusatz-Bedingung (${ruleLogic === 'AND' ? 'UND' : 'ODER'})`
+                          : `+ Add condition (${ruleLogic})`}
+                      </span>
+                    </button>
+                  </div>
+
+                  <div className="flex items-center gap-4 flex-wrap pt-1">
+                    <Switch
+                      checked={ruleMarkRead}
+                      onChange={setRuleMarkRead}
+                      label={t('settings.rule_mark_read')}
+                    />
+                    <Switch checked={ruleStar} onChange={setRuleStar} label={t('settings.rule_star')} />
+                    <Switch checked={ruleMute} onChange={setRuleMute} label={t('settings.rule_mute')} />
+                    <button
+                      type="button"
+                      onClick={async () => {
+                        const valid = ruleConditions.filter(
+                          (c) => c.field === 'HAS_ATTACHMENT' || c.value.trim().length > 0
+                        );
+                        if (valid.length === 0) {
+                          onShowToast(
+                            isDe
+                              ? 'Bitte mindestens eine Bedingung ausfüllen.'
+                              : 'Please fill in at least one condition.',
+                            true
+                          );
+                          return;
+                        }
+                        const encoded = encodeStructuredRule({
+                          logic: ruleLogic,
+                          conditions: valid,
+                        });
+                        try {
+                          const next = await window.tileApi.addFilterRule({
+                            name:
+                              ruleName.trim() ||
+                              valid[0].value.trim() ||
+                              (isDe ? 'Neue Regel' : 'New rule'),
+                            keywordOrDomain: encoded,
+                            targetFolder: ruleTarget,
+                            markAsRead: ruleMarkRead,
+                            starEmail: ruleStar,
+                            mutePush: ruleMute,
+                          });
+                          onRefreshData(next);
+                          setRuleName('');
+                          setRuleConditions([{ field: 'SENDER', op: 'CONTAINS', value: '' }]);
+                          setRuleMarkRead(false);
+                          setRuleStar(false);
+                          setRuleMute(false);
+                          onShowToast(isDe ? 'Regel gespeichert & synchronisiert.' : 'Rule saved & synced.');
+                        } catch (err) {
+                          onShowToast(formatIpcError(err), true);
+                        }
+                      }}
+                      className="px-3.5 py-2 rounded-xl font-semibold cursor-pointer"
+                      style={{
+                        backgroundColor: 'var(--primary)',
+                        color: 'var(--on-primary)',
+                      }}
+                    >
+                      {t('settings.rule_add')}
+                    </button>
+                  </div>
+                </>
+              )}
 
               {filterRules.map((rule) => (
                 <div
                   key={rule.id}
-                  className="p-2.5 rounded-xl border flex items-center justify-between gap-2"
+                  className="p-3 rounded-xl border flex items-center justify-between gap-2"
                   style={{
                     backgroundColor: 'var(--bg)',
                     borderColor: 'var(--outline-var)',
                   }}
                 >
-                  <div className="min-w-0">
+                  <div className="min-w-0 space-y-0.5">
                     <p className="font-bold truncate">
-                      {rule.name} · “{rule.keywordOrDomain}” → {t(`folder.${rule.targetFolder}`)}
+                      {rule.name} → {t(`folder.${rule.targetFolder}`)}
+                      {rule.matchCount > 0 ? ` (${rule.matchCount}×)` : ''}
+                    </p>
+                    <p className="text-[11px] truncate" style={{ color: 'var(--text-secondary)' }}>
+                      {formatRuleSummary(rule.keywordOrDomain, isDe)}
+                      {rule.markAsRead ? ` · ${isDe ? 'Gelesen' : 'Read'}` : ''}
+                      {rule.starEmail ? ` · ${isDe ? 'Stern' : 'Star'}` : ''}
+                      {rule.mutePush ? ` · ${isDe ? 'Stumm' : 'Mute'}` : ''}
                     </p>
                   </div>
                   <div className="flex items-center gap-2 shrink-0">
@@ -1199,6 +1812,9 @@ export function SettingsView({
                   >
                     <option value="de">Deutsch (DE)</option>
                     <option value="en">English (EN)</option>
+                    <option value="sk">Slovenčina (SK)</option>
+                    <option value="es">Español (ES)</option>
+                    <option value="fr">Français (FR)</option>
                   </select>
                 </div>
 

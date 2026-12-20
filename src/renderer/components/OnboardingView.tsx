@@ -16,7 +16,7 @@ export function OnboardingView({
   onComplete,
   onAddAccount,
 }: OnboardingViewProps) {
-  const { t } = useI18n();
+  const { t, language, setLanguage } = useI18n();
   const [step, setStep] = useState(0);
 
   return (
@@ -42,6 +42,36 @@ export function OnboardingView({
               <p className="text-xs max-w-md leading-relaxed" style={{ color: 'var(--text-secondary)' }}>
                 {t('onboarding.welcome_sub')}
               </p>
+
+              {/* Language selector */}
+              <div className="flex items-center justify-center flex-wrap gap-1.5 pt-1">
+                {(
+                  [
+                    { code: 'de', label: '🇩🇪 Deutsch' },
+                    { code: 'en', label: '🇬🇧 English' },
+                    { code: 'sk', label: '🇸🇰 Slovenčina' },
+                    { code: 'es', label: '🇪🇸 Español' },
+                    { code: 'fr', label: '🇫🇷 Français' },
+                  ] as const
+                ).map((lang) => {
+                  const active = language === lang.code;
+                  return (
+                    <button
+                      key={lang.code}
+                      type="button"
+                      onClick={() => setLanguage(lang.code)}
+                      className="px-3 py-1.5 rounded-full border text-xs font-semibold cursor-pointer transition-colors"
+                      style={{
+                        backgroundColor: active ? 'var(--primary-container)' : 'var(--bg)',
+                        borderColor: active ? 'var(--primary)' : 'var(--outline)',
+                        color: active ? 'var(--primary)' : 'var(--text-secondary)',
+                      }}
+                    >
+                      {lang.label}
+                    </button>
+                  );
+                })}
+              </div>
             </div>
 
             <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">

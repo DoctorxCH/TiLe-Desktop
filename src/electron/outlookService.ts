@@ -15,6 +15,7 @@ import {
 import type { CryptoManager } from './cryptoManager';
 import type { TileDatabase } from './database';
 import { diagnostics } from './diagnostics';
+import { PRODUCTION_CONFIG } from './appConfig';
 
 const OAUTH_SCOPES =
   'openid profile email offline_access User.Read Mail.ReadWrite Mail.Send Calendars.ReadWrite';
@@ -55,24 +56,33 @@ export class OutlookService {
     this.crypto = cryptoManager;
   }
 
+  private static readonly GUID_REGEX =
+    /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
+
   private getClientId(overrideClientId?: string): string {
     const settings = this.db.getSettings();
-    return (
-      overrideClientId?.trim() ||
-      settings.outlookClientId.trim() ||
-      process.env.OUTLOOK_CLIENT_ID?.trim() ||
-      ''
-    );
+    const override = overrideClientId?.trim() || '';
+    if (override) return override;
+
+    const saved = settings.outlookClientId.trim();
+    if (saved && OutlookService.GUID_REGEX.test(saved)) {
+      return saved;
+    }
+    if (saved) {
+      // Clear stale/invalid saved value (e.g. an email address saved previously)
+      this.db.saveSettings({ ...settings, outlookClientId: '' });
+    }
+    return process.env.OUTLOOK_CLIENT_ID?.trim() || PRODUCTION_CONFIG.outlookPublicClientId;
   }
 
   async connectWithOAuthPkce(clientIdOverride?: string): Promise<{ email: string; displayName: string }> {
     const clientId = this.getClientId(clientIdOverride);
-    if (!clientId) {
+    if (!clientId || !OutlookService.GUID_REGEX.test(clientId)) {
       throw new Error(
-        'Please enter a Microsoft Entra Application (Client) ID with Redirect URI http://127.0.0.1.'
+        'Microsoft-Anmeldung ist momentan nicht verfügbar. Bitte versuche es später erneut.'
       );
     }
-    if (clientIdOverride?.trim()) {
+    if (clientIdOverride?.trim() && OutlookService.GUID_REGEX.test(clientIdOverride.trim())) {
       const s = this.db.getSettings();
       this.db.saveSettings({ ...s, outlookClientId: clientIdOverride.trim() });
     }
@@ -84,8 +94,8 @@ export class OutlookService {
     const { code, redirectUri } = await new Promise<{ code: string; redirectUri: string }>(
       (resolve, reject) => {
         const server = http.createServer((req, res) => {
-          const url = new URL(req.url || '/', 'http://127.0.0.1');
-          if (url.pathname !== '/callback') {
+          const url = new URL(req.url || '/', 'http://localhost');
+          if (url.pathname !== '/' && url.pathname !== '/callback') {
             res.writeHead(404);
             res.end('Not found');
             return;
@@ -120,7 +130,7 @@ export class OutlookService {
           const addr = server.address();
           const port = typeof addr === 'object' && addr ? addr.port : 0;
           server.close();
-          resolve({ code: authCode, redirectUri: `http://127.0.0.1:${port}/callback` });
+          resolve({ code: authCode, redirectUri: `http://localhost:${port}` });
         });
 
         const timeout = setTimeout(() => {
@@ -132,7 +142,7 @@ export class OutlookService {
         server.listen(0, '127.0.0.1', () => {
           const addr = server.address();
           const port = typeof addr === 'object' && addr ? addr.port : 0;
-          const rUri = `http://127.0.0.1:${port}/callback`;
+          const rUri = `http://localhost:${port}`;
           const authUrl = new URL('https://login.microsoftonline.com/common/oauth2/v2.0/authorize');
           authUrl.searchParams.set('client_id', clientId);
           authUrl.searchParams.set('response_type', 'code');

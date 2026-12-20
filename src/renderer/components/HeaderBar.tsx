@@ -10,6 +10,7 @@ import {
   Moon,
   PenSquare,
   RefreshCw,
+  Search,
   Sun,
 } from 'lucide-react';
 import { useI18n } from '../state/i18nContext';
@@ -27,6 +28,7 @@ interface HeaderBarProps {
   onOpenSupport: () => void;
   onOpenAbout: () => void;
   onOpenShortcuts: () => void;
+  onOpenCommandPalette: () => void;
   onReopenOnboarding: () => void;
 }
 
@@ -42,6 +44,7 @@ export function HeaderBar({
   onOpenSupport,
   onOpenAbout,
   onOpenShortcuts,
+  onOpenCommandPalette,
   onReopenOnboarding,
 }: HeaderBarProps) {
   const { language, locales, t, setLanguage } = useI18n();
@@ -66,9 +69,11 @@ export function HeaderBar({
     };
   }, [menuOpen]);
 
-  const nextLanguage = language === 'de' ? 'en' : 'de';
-  const currentFlag = locales[language]?._flag ?? (language === 'de' ? '🇩🇪' : '🇬🇧');
-  const nextFlag = locales[nextLanguage]?._flag ?? (nextLanguage === 'de' ? '🇩🇪' : '🇬🇧');
+  const langOrder = ['de', 'en', 'sk', 'es', 'fr'] as const;
+  const currentIdx = langOrder.indexOf(language);
+  const nextLanguage = langOrder[(currentIdx + 1) % langOrder.length];
+  const currentFlag = locales[language]?._flag ?? '🇬🇧';
+  const nextFlag = locales[nextLanguage]?._flag ?? '🇩🇪';
 
   const ThemeIcon = themeMode === 'DARK' ? Moon : themeMode === 'LIGHT' ? Sun : Monitor;
   const themeLabel =
@@ -109,6 +114,32 @@ export function HeaderBar({
           </span>
         </div>
       </div>
+
+      {/* Command Palette quick trigger */}
+      <button
+        type="button"
+        onClick={onOpenCommandPalette}
+        className="hidden lg:flex items-center justify-between gap-3 w-72 px-3 py-1.5 rounded-xl border text-xs transition-colors hover:bg-black/5 dark:hover:bg-white/5 cursor-pointer"
+        style={{
+          backgroundColor: 'var(--bg)',
+          borderColor: 'var(--outline-var)',
+          color: 'var(--text-muted)',
+        }}
+        title="Ctrl+K / Cmd+K"
+      >
+        <span className="inline-flex items-center gap-2 truncate">
+          <Search className="w-3.5 h-3.5 shrink-0" />
+          <span className="truncate">
+            {language === 'de' ? 'Suchen oder Befehl…' : 'Search or command…'}
+          </span>
+        </span>
+        <kbd
+          className="px-1.5 py-0.5 rounded border text-[10px] font-mono shrink-0"
+          style={{ borderColor: 'var(--outline)' }}
+        >
+          Ctrl+K
+        </kbd>
+      </button>
 
       <div className="flex items-center gap-1.5 sm:gap-2">
         <button

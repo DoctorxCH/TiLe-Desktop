@@ -164,6 +164,61 @@ export function detectPresetForEmail(email: string): ImapProviderPreset | null {
         smtpPort: 587,
         smtpSecurity: 'STARTTLS',
       };
+    case 'bluewin.ch':
+      return {
+        providerName: 'Bluewin (Swisscom)',
+        imapHost: 'imaps.bluewin.ch',
+        imapPort: 993,
+        imapSecurity: 'SSL_TLS',
+        smtpHost: 'smtpauths.bluewin.ch',
+        smtpPort: 465,
+        smtpSecurity: 'SSL_TLS',
+      };
+    case 'ik.me':
+    case 'ikmail.com':
+    case 'etik.com':
+    case 'infomaniak.com':
+      return {
+        providerName: 'Infomaniak',
+        imapHost: 'mail.infomaniak.com',
+        imapPort: 993,
+        imapSecurity: 'SSL_TLS',
+        smtpHost: 'mail.infomaniak.com',
+        smtpPort: 465,
+        smtpSecurity: 'SSL_TLS',
+      };
+    case 'sunrise.ch':
+    case 'hispeed.ch':
+      return {
+        providerName: 'Sunrise',
+        imapHost: 'imap.sunrise.ch',
+        imapPort: 993,
+        imapSecurity: 'SSL_TLS',
+        smtpHost: 'smtp.sunrise.ch',
+        smtpPort: 465,
+        smtpSecurity: 'SSL_TLS',
+      };
+    case 'a1.net':
+      return {
+        providerName: 'A1 Mail',
+        imapHost: 'securemail.a1.net',
+        imapPort: 993,
+        imapSecurity: 'SSL_TLS',
+        smtpHost: 'securemail.a1.net',
+        smtpPort: 587,
+        smtpSecurity: 'STARTTLS',
+      };
+    case 'orange.fr':
+    case 'wanadoo.fr':
+      return {
+        providerName: 'Orange',
+        imapHost: 'imap.orange.fr',
+        imapPort: 993,
+        imapSecurity: 'SSL_TLS',
+        smtpHost: 'smtp.orange.fr',
+        smtpPort: 465,
+        smtpSecurity: 'SSL_TLS',
+      };
     default: {
       const label = domain.split('.')[0] ?? domain;
       return {

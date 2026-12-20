@@ -1,6 +1,10 @@
 import { describe, expect, it } from 'vitest';
 import { DEFAULT_USER_SETTINGS } from '../src/shared/defaults';
-import { classifyEmail } from '../src/shared/mailCategorizer';
+import {
+  classifyEmail,
+  encodeStructuredRule,
+  formatRuleSummary,
+} from '../src/shared/mailCategorizer';
 import type { EmailMessage, FilterRule } from '../src/shared/types';
 
 function makeMail(overrides: Partial<EmailMessage> = {}): EmailMessage {
@@ -95,6 +99,91 @@ describe('classifyEmail', () => {
     expect(res.markAsRead).toBe(true);
     expect(res.starEmail).toBe(true);
     expect(res.mutePush).toBe(true);
+  });
+
+  it('never moves overdue payment or invoice notices to OFFERS', () => {
+    const res = classifyEmail(
+      makeMail({
+        subject: 'Zahlung im Rückstand – bitte sofortige Aktion erforderlich',
+        bodyPreview: 'Ihre offene Rechnung ist fällig. Rabatt verfällt bei Verzug.',
+        bodyText: 'Ihre offene Rechnung ist fällig. Bitte überweisen Sie den Betrag.',
+      }),
+      DEFAULT_USER_SETTINGS,
+      []
+    );
+    expect(res.targetFolder).toBe('INBOX');
+  });
+
+  it('evaluates Pro AND/OR multi-condition rules accurately', () => {
+    const andRule: FilterRule = {
+      id: 10,
+      name: 'Post Pakete mit Anhang',
+      keywordOrDomain: encodeStructuredRule({
+        logic: 'AND',
+        conditions: [
+          { field: 'SENDER', op: 'ENDS_WITH', value: '@post.ch' },
+          { field: 'SUBJECT', op: 'CONTAINS', value: 'Paket' },
+          { field: 'HAS_ATTACHMENT', op: 'EQUALS', value: 'true' },
+        ],
+      }),
+      targetFolder: 'ARCHIVE',
+      isEnabled: true,
+      matchCount: 0,
+      markAsRead: true,
+      starEmail: false,
+      mutePush: false,
+      isBlacklist: false,
+    };
+
+    const matching = classifyEmail(
+      makeMail({
+        senderEmail: 'info@post.ch',
+        subject: 'Ihr Paket wurde zugestellt',
+        hasAttachments: true,
+      }),
+      DEFAULT_USER_SETTINGS,
+      [andRule]
+    );
+    expect(matching.targetFolder).toBe('ARCHIVE');
+    expect(matching.markAsRead).toBe(true);
+
+    const nonMatching = classifyEmail(
+      makeMail({
+        senderEmail: 'info@post.ch',
+        subject: 'Ihr Paket wurde zugestellt',
+        hasAttachments: false,
+      }),
+      DEFAULT_USER_SETTINGS,
+      [andRule]
+    );
+    expect(nonMatching.targetFolder).toBe('INBOX');
+
+    const orRule: FilterRule = {
+      id: 11,
+      name: 'VIP oder Rechnung',
+      keywordOrDomain: encodeStructuredRule({
+        logic: 'OR',
+        conditions: [
+          { field: 'SENDER', op: 'CONTAINS', value: 'chef@firma.ch' },
+          { field: 'BODY', op: 'CONTAINS', value: 'dringend' },
+        ],
+      }),
+      targetFolder: 'INBOX',
+      isEnabled: true,
+      matchCount: 0,
+      markAsRead: false,
+      starEmail: true,
+      mutePush: false,
+      isBlacklist: false,
+    };
+
+    const orHit = classifyEmail(
+      makeMail({ bodyText: 'Bitte dringend prüfen.' }),
+      DEFAULT_USER_SETTINGS,
+      [orRule]
+    );
+    expect(orHit.starEmail).toBe(true);
+    expect(formatRuleSummary(andRule.keywordOrDomain, true)).toContain('UND');
   });
 
   it('preserves protected folders (SENT, DRAFTS, TRASH, ARCHIVE)', () => {

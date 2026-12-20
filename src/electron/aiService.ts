@@ -1,4 +1,9 @@
-import { AI_OUTPUT_MAX_TOKENS, DEFAULT_AI_PROMPTS } from '../shared/defaults';
+import {
+  AI_OUTPUT_MAX_TOKENS,
+  DEFAULT_AI_PROMPTS,
+  getCurrentIsoWeekKey,
+  PRO_WEEKLY_TOKEN_LIMIT,
+} from '../shared/defaults';
 import type {
   AiProviderType,
   AiTone,
@@ -12,10 +17,15 @@ import type {
   SmartReplyBundle,
   TaskPriority,
   UserSettings,
+  WeeklyTokenUsage,
 } from '../shared/types';
 import type { CryptoManager } from './cryptoManager';
 import type { TileDatabase } from './database';
 import { diagnostics } from './diagnostics';
+import type { FirebaseAuthService } from './firebaseAuthService';
+
+const DEFAULT_TILE_PRO_AI_ENDPOINT =
+  'https://europe-west6-gen-lang-client-0825672008.cloudfunctions.net/tileProAi';
 
 const NO_REPLY_SENDER_PATTERNS = [
   'noreply',
@@ -33,13 +43,29 @@ const NO_REPLY_SENDER_PATTERNS = [
 ];
 
 function cleanJsonWrapper(raw: string, expectJson: boolean): string {
-  const trimmed = raw.trim();
-  if (!expectJson) return trimmed;
-  return trimmed
+  // Strip DeepSeek / reasoning model <think>...</think> blocks
+  const withoutThink = raw.replace(/<think>[\s\S]*?<\/think>/gi, '').trim();
+  if (!expectJson) return withoutThink;
+
+  const unfenced = withoutThink
     .replace(/^```json\s*/i, '')
     .replace(/^```\s*/i, '')
     .replace(/\s*```$/i, '')
     .trim();
+
+  // Extract outermost JSON object or array if model added prose around it
+  const firstObj = unfenced.indexOf('{');
+  const lastObj = unfenced.lastIndexOf('}');
+  const firstArr = unfenced.indexOf('[');
+  const lastArr = unfenced.lastIndexOf(']');
+
+  if (firstObj !== -1 && lastObj > firstObj && (firstArr === -1 || firstObj < firstArr)) {
+    return unfenced.slice(firstObj, lastObj + 1);
+  }
+  if (firstArr !== -1 && lastArr > firstArr) {
+    return unfenced.slice(firstArr, lastArr + 1);
+  }
+  return unfenced;
 }
 
 function buildSystemInstruction(settings: UserSettings, forDigest = false): string {
@@ -57,10 +83,16 @@ function buildSystemInstruction(settings: UserSettings, forDigest = false): stri
 export class AiService {
   private readonly db: TileDatabase;
   private readonly crypto: CryptoManager;
+  private auth: FirebaseAuthService | null = null;
 
-  constructor(db: TileDatabase, crypto: CryptoManager) {
+  constructor(db: TileDatabase, crypto: CryptoManager, auth?: FirebaseAuthService) {
     this.db = db;
     this.crypto = crypto;
+    this.auth = auth ?? null;
+  }
+
+  setAuthService(auth: FirebaseAuthService): void {
+    this.auth = auth;
   }
 
   private getDecryptedApiKey(overridePlain?: string): string {
@@ -103,6 +135,29 @@ export class AiService {
     });
   }
 
+  getWeeklyTokenUsage(): WeeklyTokenUsage {
+    const s = this.db.getSettings();
+    const weekKey = getCurrentIsoWeekKey();
+    const usedTokens = s.weeklyAiTokensWeekKey === weekKey ? s.weeklyAiTokensUsed : 0;
+    return {
+      usedTokens,
+      limitTokens: PRO_WEEKLY_TOKEN_LIMIT,
+      weekKey,
+    };
+  }
+
+  private recordProTokens(totalTokens: number): void {
+    if (totalTokens <= 0) return;
+    const s = this.db.getSettings();
+    const weekKey = getCurrentIsoWeekKey();
+    const prev = s.weeklyAiTokensWeekKey === weekKey ? s.weeklyAiTokensUsed : 0;
+    this.db.saveSettings({
+      ...s,
+      weeklyAiTokensWeekKey: weekKey,
+      weeklyAiTokensUsed: prev + totalTokens,
+    });
+  }
+
   private async callAi(params: {
     settings?: UserSettings;
     apiKeyOverride?: string;
@@ -113,12 +168,96 @@ export class AiService {
     imageMimeType?: string;
   }): Promise<string> {
     const settings = params.settings ?? this.db.getSettings();
-    const apiKey = this.getDecryptedApiKey(params.apiKeyOverride);
-    const baseUrl = settings.byokBaseUrl.trim();
-    const isLocalOllama = /^https?:\/\/(127\.0\.0\.1|localhost)(:\d+)?/i.test(baseUrl);
+    const hasLocalByokKey = Boolean(this.getDecryptedApiKey(params.apiKeyOverride));
+    const isProUser = Boolean(
+      this.auth?.getCachedProfile()?.plan?.startsWith('PRO')
+    );
+    const useManagedProAi =
+      settings.aiProvider === 'TILE_PRO_AI' || (!hasLocalByokKey && isProUser);
+
+    if (useManagedProAi) {
+      const usage = this.getWeeklyTokenUsage();
+      if (usage.usedTokens >= usage.limitTokens) {
+        throw new Error(
+          `Wöchentliches TiLe Pro KI-Limit erreicht (${usage.usedTokens.toLocaleString('de-CH')} / ${usage.limitTokens.toLocaleString('de-CH')} Tokens). Nächste Woche wird es automatisch zurückgesetzt.`
+        );
+      }
+
+      // Preferred & secure path: call server-side Firebase Cloud Function (`tileProAi`)
+      // where the OpenRouter API key lives strictly in Firebase Secret Manager.
+      if (this.auth) {
+        const endpoint =
+          process.env.TILE_PRO_AI_ENDPOINT?.trim() || DEFAULT_TILE_PRO_AI_ENDPOINT;
+        const { idToken } = await this.auth.getAuthContext();
+        const maxTokens = AI_OUTPUT_MAX_TOKENS[settings.aiOutputLength];
+        const temperature = Math.max(0, Math.min(2, settings.aiTemperature));
+        const model =
+          settings.byokModelName?.trim() ||
+          process.env.TILE_PRO_AI_MODEL?.trim() ||
+          'google/gemini-2.5-flash';
+
+        const resp = await fetch(endpoint, {
+          method: 'POST',
+          headers: {
+            'Content-Type': 'application/json',
+            Authorization: `Bearer ${idToken}`,
+          },
+          body: JSON.stringify({
+            systemInstruction: params.systemInstruction,
+            userPrompt: params.userPrompt,
+            expectJson: params.expectJson,
+            temperature,
+            maxTokens,
+            model,
+            imageBase64: params.imageBase64 || undefined,
+            imageMimeType: params.imageMimeType || undefined,
+          }),
+        });
+        const rawBody = await resp.text();
+        let parsed: {
+          ok?: boolean;
+          content?: string;
+          error?: string;
+          weeklyUsedTokens?: number;
+          weekKey?: string;
+          totalTokens?: number;
+        } = {};
+        try {
+          parsed = JSON.parse(rawBody) as typeof parsed;
+        } catch {
+          // ignore
+        }
+        if (!resp.ok || !parsed.ok) {
+          throw new Error(parsed.error || `TiLe Pro KI-API Fehler (HTTP ${resp.status})`);
+        }
+        if (typeof parsed.weeklyUsedTokens === 'number' && parsed.weekKey) {
+          const cur = this.db.getSettings();
+          this.db.saveSettings({
+            ...cur,
+            weeklyAiTokensWeekKey: parsed.weekKey,
+            weeklyAiTokensUsed: parsed.weeklyUsedTokens,
+          });
+        } else if (typeof parsed.totalTokens === 'number') {
+          this.recordProTokens(parsed.totalTokens);
+        }
+        return cleanJsonWrapper(parsed.content || '', params.expectJson);
+      }
+    }
+
+    const apiKey = useManagedProAi
+      ? process.env.TILE_PRO_AI_API_KEY?.trim() || ''
+      : this.getDecryptedApiKey(params.apiKeyOverride);
+    const baseUrl = useManagedProAi
+      ? process.env.TILE_PRO_AI_BASE_URL?.trim() || 'https://openrouter.ai/api/v1'
+      : settings.byokBaseUrl.trim();
+    const isLocalOllama = !useManagedProAi && /^https?:\/\/(127\.0\.0\.1|localhost)(:\d+)?/i.test(baseUrl);
 
     if (!apiKey && !isLocalOllama) {
-      throw new Error('Please configure your AI API key in Settings → AI & Prompts.');
+      throw new Error(
+        useManagedProAi
+          ? 'TiLe Pro KI-API ist lokal nicht konfiguriert (TILE_PRO_AI_API_KEY fehlt in .env). Nutze alternativ OpenRouter mit eigenem API-Key.'
+          : 'Bitte hinterlege zuerst deinen KI API-Key unter Einstellungen → KI & Prompts.'
+      );
     }
 
     const maxTokens = AI_OUTPUT_MAX_TOKENS[settings.aiOutputLength];
@@ -186,9 +325,10 @@ export class AiService {
     const url = resolvedBase.endsWith('/chat/completions')
       ? resolvedBase
       : `${resolvedBase}/chat/completions`;
-    const model =
-      settings.byokModelName.trim() ||
-      (settings.aiProvider === 'BYOK_OPENROUTER' ? 'openrouter/auto' : 'gpt-4o-mini');
+    const model = useManagedProAi
+      ? process.env.TILE_PRO_AI_MODEL?.trim() || 'google/gemini-2.5-flash'
+      : settings.byokModelName.trim() ||
+        (settings.aiProvider === 'BYOK_OPENROUTER' ? 'openrouter/auto' : 'gpt-4o-mini');
 
     const userContent: unknown = params.imageBase64
       ? [
@@ -238,8 +378,19 @@ export class AiService {
     }
     const root = JSON.parse(rawBody) as {
       choices?: Array<{ message?: { content?: string } }>;
+      usage?: { prompt_tokens?: number; completion_tokens?: number; total_tokens?: number };
     };
     const content = root.choices?.[0]?.message?.content ?? '';
+    if (useManagedProAi) {
+      const reported =
+        Number(root.usage?.total_tokens ?? 0) ||
+        Number(root.usage?.prompt_tokens ?? 0) + Number(root.usage?.completion_tokens ?? 0);
+      const estimated =
+        reported > 0
+          ? reported
+          : Math.ceil((params.systemInstruction.length + params.userPrompt.length + content.length) / 4);
+      this.recordProTokens(estimated);
+    }
     return cleanJsonWrapper(content, params.expectJson);
   }
 

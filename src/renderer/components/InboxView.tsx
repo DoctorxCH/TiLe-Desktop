@@ -36,6 +36,7 @@ import {
 } from '../../shared/types';
 import { useI18n } from '../state/i18nContext';
 import { EmailDetailPane } from './EmailDetailPane';
+import { SenderLogoAvatar } from './SenderLogoAvatar';
 import { ModalDialog } from './ModalDialog';
 
 interface InboxViewProps {
@@ -586,10 +587,6 @@ export function InboxView({
                 const isChecked = selectedIds.has(mail.id);
                 const isUnread = item.unreadCount > 0;
                 const accentColor = accountColorMap.get(mail.accountId) ?? '#0F52BA';
-                const senderInitial = (mail.senderName || mail.senderEmail || '?')
-                  .trim()
-                  .charAt(0)
-                  .toUpperCase();
 
                 return (
                   <div
@@ -616,7 +613,11 @@ export function InboxView({
                     }`}
                     style={{
                       backgroundColor: isSelected ? 'var(--primary-container)' : undefined,
-                      borderLeft: isUnread ? `3px solid ${accentColor}` : '3px solid transparent',
+                      borderLeft: `3px solid ${
+                        isUnread || selectedAccountId === ACCOUNT_ID_ALL
+                          ? accentColor
+                          : 'transparent'
+                      }`,
                     }}
                   >
                     {/* Checkbox */}
@@ -636,15 +637,14 @@ export function InboxView({
                       )}
                     </button>
 
-                    {/* Avatar */}
+                    {/* Avatar / Brand Logo */}
                     {settings.showSenderAvatars && (
-                      <div
-                        className="w-8 h-8 rounded-full flex items-center justify-center text-xs font-bold text-white shrink-0 mt-0.5"
-                        style={{ backgroundColor: accentColor }}
-                        aria-hidden="true"
-                      >
-                        {senderInitial}
-                      </div>
+                      <SenderLogoAvatar
+                        senderName={mail.senderName}
+                        senderEmail={mail.senderEmail}
+                        accentColor={accentColor}
+                        blockRemoteImages={settings.blockRemoteImages}
+                      />
                     )}
 
                     {/* Main text */}
@@ -714,6 +714,25 @@ export function InboxView({
                         >
                           {mail.bodyPreview}
                         </p>
+                      )}
+
+                      {selectedAccountId === ACCOUNT_ID_ALL && mail.accountEmail && (
+                        <div className="mt-1 flex items-center">
+                          <span
+                            className="inline-flex items-center gap-1.5 px-2 py-0.5 rounded-full text-[10px] font-semibold max-w-full truncate border"
+                            style={{
+                              backgroundColor: `${accentColor}14`,
+                              borderColor: `${accentColor}40`,
+                              color: accentColor,
+                            }}
+                          >
+                            <span
+                              className="w-1.5 h-1.5 rounded-full shrink-0"
+                              style={{ backgroundColor: accentColor }}
+                            />
+                            <span className="truncate">{mail.accountEmail}</span>
+                          </span>
+                        </div>
                       )}
                     </div>
 

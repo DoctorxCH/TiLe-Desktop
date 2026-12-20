@@ -2,8 +2,23 @@ import crypto from 'node:crypto';
 import fs from 'node:fs';
 import path from 'node:path';
 import { pathToFileURL } from 'node:url';
-import { app, BrowserWindow, clipboard, dialog, ipcMain, Menu, nativeTheme, shell } from 'electron';
-import { APP_ID, APP_NAME } from '../shared/defaults';
+import {
+  app,
+  BrowserWindow,
+  clipboard,
+  dialog,
+  ipcMain,
+  Menu,
+  nativeImage,
+  nativeTheme,
+  shell,
+  Tray,
+} from 'electron';
+import {
+  APP_ID,
+  APP_NAME,
+  getSubscriptionTierFromProfile,
+} from '../shared/defaults';
 import { stripFormattingToPlain } from '../shared/htmlCompose';
 import { classifyEmail } from '../shared/mailCategorizer';
 import {
@@ -19,16 +34,54 @@ import {
   type OutgoingAttachment,
   type SyncOutcome,
   type TaskItem,
+  type TileSubscriptionPlanCode,
   type UserSettings,
 } from '../shared/types';
 import { AiService } from './aiService';
 import { CalDavService } from './caldavService';
+import { CloudSyncService } from './cloudSyncService';
 import { CryptoManager } from './cryptoManager';
 import { TileDatabase } from './database';
 import { diagnostics } from './diagnostics';
+import { FirebaseAuthService } from './firebaseAuthService';
 import { ImapService } from './imapService';
 import { notifyNewEmails, sendTestDesktopNotification } from './notifications';
 import { OutlookService } from './outlookService';
+
+function loadDotEnv(): void {
+  const candidates = [
+    path.resolve(__dirname, '..', '..', '.env'),
+    path.join(process.cwd(), '.env'),
+  ];
+  for (const envPath of candidates) {
+    if (!fs.existsSync(envPath)) continue;
+    try {
+      const lines = fs.readFileSync(envPath, 'utf8').split(/\r?\n/);
+      for (const rawLine of lines) {
+        const line = rawLine.trim();
+        if (!line || line.startsWith('#')) continue;
+        const eq = line.indexOf('=');
+        if (eq <= 0) continue;
+        const key = line.slice(0, eq).trim();
+        let val = line.slice(eq + 1).trim();
+        if (
+          (val.startsWith('"') && val.endsWith('"')) ||
+          (val.startsWith("'") && val.endsWith("'"))
+        ) {
+          val = val.slice(1, -1);
+        }
+        if (!process.env[key]) {
+          process.env[key] = val;
+        }
+      }
+      break;
+    } catch {
+      // ignore unreadable .env
+    }
+  }
+}
+
+loadDotEnv();
 
 const isSmokeTest = process.argv.includes('--smoke-test');
 
@@ -66,13 +119,51 @@ function mimeFromExtension(filePath: string): string {
 }
 
 let mainWindow: BrowserWindow | null = null;
+let tray: Tray | null = null;
+let isQuitting = false;
+let pendingDeepLinkUrl: string | null = null;
 let db: TileDatabase;
 let cryptoMgr: CryptoManager;
 let imapSvc: ImapService;
 let outlookSvc: OutlookService;
 let caldavSvc: CalDavService;
 let aiSvc: AiService;
+let firebaseAuthSvc: FirebaseAuthService;
+let cloudSyncSvc: CloudSyncService;
+let cloudSyncPushTimer: NodeJS.Timeout | null = null;
 let bgSyncTimer: NodeJS.Timeout | null = null;
+
+function scheduleCloudSyncPush(): void {
+  if (!firebaseAuthSvc?.getCachedProfile()) return;
+  if (cloudSyncPushTimer) clearTimeout(cloudSyncPushTimer);
+  cloudSyncPushTimer = setTimeout(() => {
+    cloudSyncPushTimer = null;
+    void cloudSyncSvc
+      .pushToCloud()
+      .then(() => broadcastDataUpdate())
+      .catch((err) => {
+        diagnostics.record(
+          'ERROR',
+          'CloudSync',
+          `Auto-push failed: ${err instanceof Error ? err.message : String(err)}`
+        );
+      });
+  }, 2500);
+}
+
+function requirePlusTier(featureName: string): void {
+  const tier = getSubscriptionTierFromProfile(firebaseAuthSvc.getCachedProfile());
+  if (tier === 'STANDARD') {
+    throw new Error(`${featureName} erfordert TiLe Plus oder TiLe Pro.`);
+  }
+}
+
+function requireProTier(featureName: string): void {
+  const tier = getSubscriptionTierFromProfile(firebaseAuthSvc.getCachedProfile());
+  if (tier !== 'PRO') {
+    throw new Error(`${featureName} erfordert TiLe Pro.`);
+  }
+}
 let digestTimer: NodeJS.Timeout | null = null;
 let lastDigestTriggeredDate = '';
 
@@ -97,6 +188,11 @@ function buildBootstrapData(): AppBootstrapData {
     taskCount: tasks.length,
   });
 
+  const userProfile = firebaseAuthSvc.getCachedProfile();
+  const subscriptionTier = getSubscriptionTierFromProfile(userProfile);
+  const hasPlusAccess = subscriptionTier === 'PLUS' || subscriptionTier === 'PRO';
+  const hasProAccess = subscriptionTier === 'PRO';
+
   return {
     settings,
     accounts,
@@ -112,12 +208,184 @@ function buildBootstrapData(): AppBootstrapData {
     debugEvents,
     systemInfo,
     systemDarkMode: nativeTheme.shouldUseDarkColors,
+    userProfile,
+    subscriptionTier,
+    hasPlusAccess,
+    hasProAccess,
+    firebaseConfigured: firebaseAuthSvc.isFirebaseConfigured(),
+    googleAuthConfigured: firebaseAuthSvc.isGoogleAuthConfigured(),
+    weeklyTokenUsage: aiSvc.getWeeklyTokenUsage(),
+    cloudSyncLastAt: cloudSyncSvc.getLastSyncedAt(),
   };
 }
 
 function broadcastDataUpdate(): void {
+  const snapshot = buildBootstrapData();
+  const unreadInbox = snapshot.emails.filter((m) => m.folder === 'INBOX' && !m.isRead).length;
+  try {
+    if (process.platform === 'darwin' || process.platform === 'linux') {
+      app.setBadgeCount(unreadInbox);
+    }
+  } catch {
+    // ignore unsupported desktop environments
+  }
+  if (tray) {
+    tray.setToolTip(
+      unreadInbox > 0 ? `${APP_NAME} · ${unreadInbox} ungelesen` : APP_NAME
+    );
+  }
   if (mainWindow && !mainWindow.isDestroyed()) {
     mainWindow.webContents.send('tile:data-updated', buildBootstrapData());
+    mainWindow.webContents.send('tile:data-updated', snapshot);
+  }
+}
+
+function handleExternalDeepLink(rawUrl: string): void {
+  if (!rawUrl) return;
+  if (rawUrl.toLowerCase().startsWith('mailto:')) {
+    try {
+      const parsed = new URL(rawUrl);
+      const to = decodeURIComponent(parsed.pathname || '');
+      const cc = parsed.searchParams.get('cc') || '';
+      const subject = parsed.searchParams.get('subject') || '';
+      const body = parsed.searchParams.get('body') || '';
+      if (mainWindow && !mainWindow.isDestroyed()) {
+        if (mainWindow.isMinimized()) mainWindow.restore();
+        mainWindow.show();
+        mainWindow.focus();
+        mainWindow.webContents.send('tile:compose-mailto', { to, cc, subject, body });
+      } else {
+        pendingDeepLinkUrl = rawUrl;
+      }
+    } catch {
+      // ignore malformed mailto
+    }
+  }
+}
+
+function setupTray(): void {
+  if (isSmokeTest || tray) return;
+  const iconPng = resolveResourcePath('build', 'icon.png');
+  if (!fs.existsSync(iconPng)) return;
+  try {
+    const img = nativeImage.createFromPath(iconPng).resize({ width: 22, height: 22 });
+    tray = new Tray(img);
+    tray.setToolTip(APP_NAME);
+    const contextMenu = Menu.buildFromTemplate([
+      {
+        label: 'TiLe öffnen',
+        click: () => {
+          if (mainWindow && !mainWindow.isDestroyed()) {
+            if (mainWindow.isMinimized()) mainWindow.restore();
+            mainWindow.show();
+            mainWindow.focus();
+          } else {
+            void createMainWindow();
+          }
+        },
+      },
+      {
+        label: 'Neue E-Mail',
+        click: () => {
+          if (mainWindow && !mainWindow.isDestroyed()) {
+            mainWindow.show();
+            mainWindow.focus();
+            mainWindow.webContents.send('tile:quick-action', 'compose');
+          }
+        },
+      },
+      {
+        label: 'Jetzt synchronisieren',
+        click: () => {
+          void runSyncAll(0, false).then(() => broadcastDataUpdate());
+        },
+      },
+      { type: 'separator' },
+      {
+        label: 'Beenden',
+        click: () => {
+          isQuitting = true;
+          app.quit();
+        },
+      },
+    ]);
+    tray.setContextMenu(contextMenu);
+    tray.on('click', () => {
+      if (!mainWindow || mainWindow.isDestroyed()) {
+        void createMainWindow();
+        return;
+      }
+      if (mainWindow.isVisible()) {
+        mainWindow.focus();
+      } else {
+        mainWindow.show();
+        mainWindow.focus();
+      }
+    });
+  } catch {
+    // Some headless/minimal Linux setups have no tray daemon
+  }
+}
+
+function setupNativeAppMenu(): void {
+  if (process.platform === 'darwin') {
+    const template: Electron.MenuItemConstructorOptions[] = [
+      {
+        label: APP_NAME,
+        submenu: [
+          { role: 'about' },
+          { type: 'separator' },
+          {
+            label: 'Einstellungen…',
+            accelerator: 'Cmd+,',
+            click: () => mainWindow?.webContents.send('tile:quick-action', 'settings'),
+          },
+          { type: 'separator' },
+          { role: 'services' },
+          { type: 'separator' },
+          { role: 'hide' },
+          { role: 'hideOthers' },
+          { role: 'unhide' },
+          { type: 'separator' },
+          {
+            label: 'TiLe Desktop beenden',
+            accelerator: 'Cmd+Q',
+            click: () => {
+              isQuitting = true;
+              app.quit();
+            },
+          },
+        ],
+      },
+      {
+        label: 'Datei',
+        submenu: [
+          {
+            label: 'Neue E-Mail',
+            accelerator: 'Cmd+N',
+            click: () => mainWindow?.webContents.send('tile:quick-action', 'compose'),
+          },
+          {
+            label: 'Befehlspalette',
+            accelerator: 'Cmd+K',
+            click: () => mainWindow?.webContents.send('tile:quick-action', 'command_palette'),
+          },
+          {
+            label: 'Jetzt synchronisieren',
+            accelerator: 'Cmd+R',
+            click: () => mainWindow?.webContents.send('tile:quick-action', 'sync'),
+          },
+          { type: 'separator' },
+          { role: 'close' },
+        ],
+      },
+      { role: 'editMenu' },
+      { role: 'viewMenu' },
+      { role: 'windowMenu' },
+    ];
+    Menu.setApplicationMenu(Menu.buildFromTemplate(template));
+  } else {
+    Menu.setApplicationMenu(null);
   }
 }
 
@@ -144,7 +412,9 @@ function scheduleBackgroundTimers(): void {
 
   digestTimer = setInterval(() => {
     const cur = db.getSettings();
-    if (!cur.dailyReportEnabled || !cur.hasByokApiKey) return;
+    const tier = getSubscriptionTierFromProfile(firebaseAuthSvc.getCachedProfile());
+    if (tier === 'STANDARD' || !cur.dailyReportEnabled) return;
+    if (cur.aiProvider !== 'TILE_PRO_AI' && !cur.hasByokApiKey) return;
     const now = new Date();
     const todayKey = now.toISOString().slice(0, 10);
     if (
@@ -158,7 +428,7 @@ function scheduleBackgroundTimers(): void {
         .then(() => {
           broadcastDataUpdate();
         })
-        .catch(() => {});
+        .catch(() => { });
     }
   }, 45_000);
 }
@@ -260,6 +530,7 @@ function registerIpcHandlers(): void {
       if (next.imapIdleEnabled) void imapSvc.startIdleWatchers();
       else void imapSvc.stopIdleWatchers();
     }
+    scheduleCloudSyncPush();
     broadcastDataUpdate();
     return next;
   });
@@ -286,12 +557,14 @@ function registerIpcHandlers(): void {
   ipcMain.handle('tile:saveImapAccount', (_e, input: MailAccountInput) => {
     imapSvc.saveAccount(input);
     void imapSvc.startIdleWatchers();
+    scheduleCloudSyncPush();
     return buildBootstrapData();
   });
 
   ipcMain.handle('tile:toggleImapAccount', (_e, accountId: string, enabled: boolean) => {
     db.setMailAccountEnabled(accountId, enabled);
     void imapSvc.startIdleWatchers();
+    scheduleCloudSyncPush();
     return buildBootstrapData();
   });
 
@@ -302,6 +575,7 @@ function registerIpcHandlers(): void {
     } else {
       db.updateMailAccountColor(accountId, colorIndex);
     }
+    scheduleCloudSyncPush();
     return buildBootstrapData();
   });
 
@@ -312,22 +586,26 @@ function registerIpcHandlers(): void {
     } else {
       db.updateMailAccountSignature(accountId, signature);
     }
+    scheduleCloudSyncPush();
     return buildBootstrapData();
   });
 
   ipcMain.handle('tile:deleteImapAccount', (_e, accountId: string) => {
     db.deleteMailAccount(accountId);
     void imapSvc.startIdleWatchers();
+    scheduleCloudSyncPush();
     return buildBootstrapData();
   });
 
   ipcMain.handle('tile:connectOutlook', async (_e, clientIdOverride?: string) => {
     await outlookSvc.connectWithOAuthPkce(clientIdOverride);
+    scheduleCloudSyncPush();
     return buildBootstrapData();
   });
 
   ipcMain.handle('tile:disconnectOutlook', () => {
     outlookSvc.disconnect();
+    scheduleCloudSyncPush();
     return buildBootstrapData();
   });
 
@@ -354,6 +632,7 @@ function registerIpcHandlers(): void {
   });
 
   ipcMain.handle('tile:runAutoSort', async () => {
+    requirePlusTier('Auto-Sortieren');
     const settings = db.getSettings();
     const rules = db.listFilterRules().filter((r) => r.isEnabled);
     const inboxEmails = db.listEmails(500).filter((e) => e.folder === 'INBOX');
@@ -578,106 +857,107 @@ function registerIpcHandlers(): void {
         attachments: OutgoingAttachment[];
       }
     ) => {
-    const settings = db.getSettings();
-    const acc = db.getMailAccount(params.accountId);
-    let finalPlain = params.plainBody;
-    let finalHtml = params.htmlBody;
-    let isEncryptedOut = false;
+      const settings = db.getSettings();
+      const acc = db.getMailAccount(params.accountId);
+      let finalPlain = params.plainBody;
+      let finalHtml = params.htmlBody;
+      let isEncryptedOut = false;
 
-    if (params.encryptEnabled) {
-      const primaryTo = params.toList[0];
-      const key = primaryTo ? db.getEncryptionKeyByEmail(primaryTo) : null;
-      if (!key) {
-        throw new Error(
-          `No public key saved for ${primaryTo}. Add it in Settings → Security & E2EE.`
-        );
+      if (params.encryptEnabled) {
+        const primaryTo = params.toList[0];
+        const key = primaryTo ? db.getEncryptionKeyByEmail(primaryTo) : null;
+        if (!key) {
+          throw new Error(
+            `No public key saved for ${primaryTo}. Add it in Settings → Security & E2EE.`
+          );
+        }
+        finalPlain = cryptoMgr.encryptMessage(params.plainBody, key.publicKeyBase64);
+        finalHtml = null;
+        isEncryptedOut = true;
       }
-      finalPlain = cryptoMgr.encryptMessage(params.plainBody, key.publicKeyBase64);
-      finalHtml = null;
-      isEncryptedOut = true;
-    }
 
-    let sentVia = 'Local Outbox';
-    let usedAccountId = ACCOUNT_ID_OUTLOOK;
-    let usedSenderName = settings.outlookDisplayName || 'Me';
-    let usedSenderEmail = settings.outlookEmail || 'local@tile.desktop';
+      let sentVia = 'Local Outbox';
+      let usedAccountId = ACCOUNT_ID_OUTLOOK;
+      let usedSenderName = settings.outlookDisplayName || 'Me';
+      let usedSenderEmail = settings.outlookEmail || 'local@tile.desktop';
 
-    if (acc) {
-      await imapSvc.sendEmail({
-        account: acc,
-        toList: params.toList,
-        ccList: params.ccList,
-        subject: params.subject,
-        plainBody: finalPlain,
-        htmlBody: finalHtml,
-        attachments: params.attachments,
-      });
-      sentVia = acc.email;
-      usedAccountId = acc.id;
-      usedSenderName = acc.displayName;
-      usedSenderEmail = acc.email;
-    } else if (settings.isOutlookConnected) {
-      await outlookSvc.sendEmail({
-        toList: params.toList,
-        ccList: params.ccList,
-        subject: params.subject,
-        body: finalHtml || finalPlain,
-        isHtml: Boolean(finalHtml),
-        attachments: params.attachments,
-      });
-      sentVia = settings.outlookEmail || 'Microsoft Outlook';
-    }
+      if (acc) {
+        await imapSvc.sendEmail({
+          account: acc,
+          toList: params.toList,
+          ccList: params.ccList,
+          subject: params.subject,
+          plainBody: finalPlain,
+          htmlBody: finalHtml,
+          attachments: params.attachments,
+        });
+        sentVia = acc.email;
+        usedAccountId = acc.id;
+        usedSenderName = acc.displayName;
+        usedSenderEmail = acc.email;
+      } else if (settings.isOutlookConnected) {
+        await outlookSvc.sendEmail({
+          toList: params.toList,
+          ccList: params.ccList,
+          subject: params.subject,
+          body: finalHtml || finalPlain,
+          isHtml: Boolean(finalHtml),
+          attachments: params.attachments,
+        });
+        sentVia = settings.outlookEmail || 'Microsoft Outlook';
+      }
 
-    const sentId = `sent_${crypto.randomUUID()}`;
-    db.upsertEmails([
-      {
-        id: sentId,
-        remoteId: null,
-        accountId: usedAccountId,
-        accountEmail: usedSenderEmail,
-        imapUid: null,
-        folder: 'SENT',
-        senderName: usedSenderName,
-        senderEmail: usedSenderEmail,
-        recipients: params.toList.join(', '),
-        cc: params.ccList.join(', '),
-        subject: params.subject,
-        bodyPreview: isEncryptedOut ? '🔒 End-to-end encrypted message' : finalPlain.slice(0, 140),
-        bodyText: finalPlain,
-        bodyHtml: finalHtml,
-        attachments: params.attachments.map((a, idx) => ({
-          id: `${sentId}_att_${idx}`,
-          fileName: a.fileName,
-          mimeType: a.mimeType,
-          sizeBytes: a.sizeBytes,
-          contentBase64: a.contentBase64,
-        })),
-        aiReplySuggestions: null,
-        timestamp: Date.now(),
-        isRead: true,
-        isStarred: false,
-        isEncrypted: isEncryptedOut,
-        hasAttachments: params.attachments.length > 0,
-        importance: 'normal',
-        aiSummary: null,
-        classificationReason: null,
-        outlookFolderId: null,
-        messageId: null,
-        inReplyTo: null,
-        referencesHeader: null,
-        threadId: `sent:${sentId}`,
-        listUnsubscribe: null,
-      },
-    ]);
+      const sentId = `sent_${crypto.randomUUID()}`;
+      db.upsertEmails([
+        {
+          id: sentId,
+          remoteId: null,
+          accountId: usedAccountId,
+          accountEmail: usedSenderEmail,
+          imapUid: null,
+          folder: 'SENT',
+          senderName: usedSenderName,
+          senderEmail: usedSenderEmail,
+          recipients: params.toList.join(', '),
+          cc: params.ccList.join(', '),
+          subject: params.subject,
+          bodyPreview: isEncryptedOut ? '🔒 End-to-end encrypted message' : finalPlain.slice(0, 140),
+          bodyText: finalPlain,
+          bodyHtml: finalHtml,
+          attachments: params.attachments.map((a, idx) => ({
+            id: `${sentId}_att_${idx}`,
+            fileName: a.fileName,
+            mimeType: a.mimeType,
+            sizeBytes: a.sizeBytes,
+            contentBase64: a.contentBase64,
+          })),
+          aiReplySuggestions: null,
+          timestamp: Date.now(),
+          isRead: true,
+          isStarred: false,
+          isEncrypted: isEncryptedOut,
+          hasAttachments: params.attachments.length > 0,
+          importance: 'normal',
+          aiSummary: null,
+          classificationReason: null,
+          outlookFolderId: null,
+          messageId: null,
+          inReplyTo: null,
+          referencesHeader: null,
+          threadId: `sent:${sentId}`,
+          listUnsubscribe: null,
+        },
+      ]);
 
-    if (params.existingDraftId) {
-      db.deleteEmailById(params.existingDraftId);
-    }
-    return { sentVia, data: buildBootstrapData() };
-  });
+      if (params.existingDraftId) {
+        db.deleteEmailById(params.existingDraftId);
+      }
+      return { sentVia, data: buildBootstrapData() };
+    });
 
   // --- Tasks ---
   ipcMain.handle('tile:upsertTask', (_e, task: Omit<TaskItem, 'id'> & { id?: number }) => {
+    requireProTier('Aufgaben');
     db.upsertTask(task);
     return buildBootstrapData();
   });
@@ -691,6 +971,7 @@ function registerIpcHandlers(): void {
   ipcMain.handle(
     'tile:upsertCalendarEvent',
     async (_e, event: Omit<CalendarEvent, 'id'> & { id?: number }, pushToOutlook: boolean) => {
+      requirePlusTier('Kalender');
       let toSave = { ...event };
       if (pushToOutlook && db.getSettings().isOutlookConnected && !event.remoteId) {
         try {
@@ -723,8 +1004,9 @@ function registerIpcHandlers(): void {
   ipcMain.handle('tile:testCalendarSource', (_e, params) => caldavSvc.testConnection(params));
 
   ipcMain.handle('tile:addCalendarSource', async (_e, input: CalendarSourceInput) => {
+    requirePlusTier('Kalender');
     const saved = caldavSvc.addSource(input);
-    await caldavSvc.syncSource(saved).catch(() => {});
+    await caldavSvc.syncSource(saved).catch(() => { });
     return buildBootstrapData();
   });
 
@@ -734,12 +1016,13 @@ function registerIpcHandlers(): void {
       db.deleteCalendarEventsByAccount(`cal_src_${id}`);
     } else {
       const src = db.listCalendarSources().find((s) => s.id === id);
-      if (src) await caldavSvc.syncSource(src).catch(() => {});
+      if (src) await caldavSvc.syncSource(src).catch(() => { });
     }
     return buildBootstrapData();
   });
 
   ipcMain.handle('tile:syncCalendarAll', async () => {
+    requirePlusTier('Kalender');
     const settings = db.getSettings();
     let importedCount = 0;
     const errors: string[] = [];
@@ -893,6 +1176,7 @@ function registerIpcHandlers(): void {
   });
 
   ipcMain.handle('tile:addFilterRule', (_e, p) => {
+    requireProTier('Erweiterte Mail-Regeln');
     db.insertFilterRule({
       name: p.name.trim(),
       keywordOrDomain: p.keywordOrDomain.trim(),
@@ -903,32 +1187,50 @@ function registerIpcHandlers(): void {
       mutePush: p.mutePush,
       isBlacklist: false,
     });
+    scheduleCloudSyncPush();
     return buildBootstrapData();
   });
 
   ipcMain.handle('tile:toggleFilterRule', (_e, id: number, enabled: boolean) => {
     db.setFilterRuleEnabled(id, enabled);
+    scheduleCloudSyncPush();
     return buildBootstrapData();
   });
 
   ipcMain.handle('tile:deleteFilterRule', (_e, id: number) => {
     db.deleteFilterRule(id);
+    scheduleCloudSyncPush();
     return buildBootstrapData();
   });
 
   // --- AI & Digest ---
   ipcMain.handle('tile:saveByokConfig', (_e, p) => {
+    if (p.provider === 'TILE_PRO_AI') {
+      requireProTier('TiLe Pro KI-API');
+    } else {
+      requirePlusTier('KI-Einstellungen');
+    }
     aiSvc.saveByokConfig(p);
+    scheduleCloudSyncPush();
     return buildBootstrapData();
   });
 
-  ipcMain.handle('tile:testByokConnection', (_e, p) => aiSvc.testConnection(p));
+  ipcMain.handle('tile:testByokConnection', (_e, p) => {
+    if (p.provider === 'TILE_PRO_AI') {
+      requireProTier('TiLe Pro KI-API');
+    } else {
+      requirePlusTier('KI-Einstellungen');
+    }
+    return aiSvc.testConnection(p);
+  });
 
-  ipcMain.handle('tile:fetchOpenRouterModels', (_e, url: string, key: string) =>
-    aiSvc.fetchOpenRouterModels(url, key)
-  );
+  ipcMain.handle('tile:fetchOpenRouterModels', (_e, url: string, key: string) => {
+    requirePlusTier('OpenRouter-Modelle');
+    return aiSvc.fetchOpenRouterModels(url, key);
+  });
 
   ipcMain.handle('tile:aiSummarizeEmail', async (_e, emailId: string, bodyOverride?: string) => {
+    requirePlusTier('KI-Zusammenfassung');
     const mail = db.getEmailById(emailId);
     if (!mail) throw new Error('Email not found.');
     const summary = await aiSvc.summarizeEmail(mail, bodyOverride);
@@ -936,19 +1238,25 @@ function registerIpcHandlers(): void {
   });
 
   ipcMain.handle('tile:aiSmartReplies', async (_e, emailId: string) => {
+    requirePlusTier('KI-Antwortvorschläge');
     const mail = db.getEmailById(emailId);
     if (!mail) throw new Error('Email not found.');
     const bundle = await aiSvc.generateSmartReplies(mail);
     return { bundle, data: buildBootstrapData() };
   });
 
-  ipcMain.handle('tile:aiDraftEmail', (_e, p) => aiSvc.draftEmail(p));
+  ipcMain.handle('tile:aiDraftEmail', (_e, p) => {
+    requirePlusTier('KI-Entwurf');
+    return aiSvc.draftEmail(p);
+  });
 
-  ipcMain.handle('tile:aiReviewEmail', (_e, subject: string, body: string) =>
-    aiSvc.reviewEmail(subject, body)
-  );
+  ipcMain.handle('tile:aiReviewEmail', (_e, subject: string, body: string) => {
+    requirePlusTier('KI-Korrektur');
+    return aiSvc.reviewEmail(subject, body);
+  });
 
   ipcMain.handle('tile:aiExtractTasks', async (_e, emailId: string) => {
+    requireProTier('KI-Aufgabenextraktion');
     const mail = db.getEmailById(emailId);
     if (!mail) throw new Error('Email not found.');
     const extracted = await aiSvc.extractTasksFromEmail(mail);
@@ -994,6 +1302,7 @@ function registerIpcHandlers(): void {
   });
 
   ipcMain.handle('tile:generateDailyReport', async () => {
+    requirePlusTier('Tagesbericht');
     await aiSvc.generateDailyBriefing();
     return buildBootstrapData();
   });
@@ -1017,21 +1326,115 @@ function registerIpcHandlers(): void {
     diagnostics.clear();
     return buildBootstrapData();
   });
+
+  // --- TiLe Account, Auth, Subscriptions & Coupons ---
+  ipcMain.handle('tile:authSignInEmail', async (_e, email: string, password: string) => {
+    await firebaseAuthSvc.signInWithEmailPassword(email, password);
+    try {
+      const syncStatus = await cloudSyncSvc.pullAndMergeFromCloud(true);
+      if (syncStatus.restoredAccounts > 0) {
+        void imapSvc.startIdleWatchers();
+        void runSyncAll(0, true).then(() => broadcastDataUpdate());
+      }
+    } catch (err) {
+      diagnostics.record(
+        'ERROR',
+        'CloudSync',
+        `Post-login cloud sync failed: ${err instanceof Error ? err.message : String(err)}`
+      );
+    }
+    return buildBootstrapData();
+  });
+
+  ipcMain.handle(
+    'tile:authSignUpEmail',
+    async (_e, email: string, password: string, displayName: string) => {
+      await firebaseAuthSvc.signUpWithEmailPassword(email, password, displayName);
+      void cloudSyncSvc.pushToCloud().then(() => broadcastDataUpdate()).catch(() => {});
+      return buildBootstrapData();
+    }
+  );
+
+  ipcMain.handle('tile:authSignInGoogle', async () => {
+    await firebaseAuthSvc.signInWithGoogle();
+    try {
+      const syncStatus = await cloudSyncSvc.pullAndMergeFromCloud(true);
+      if (syncStatus.restoredAccounts > 0) {
+        void imapSvc.startIdleWatchers();
+        void runSyncAll(0, true).then(() => broadcastDataUpdate());
+      }
+    } catch (err) {
+      diagnostics.record(
+        'ERROR',
+        'CloudSync',
+        `Post-Google-login cloud sync failed: ${err instanceof Error ? err.message : String(err)}`
+      );
+    }
+    return buildBootstrapData();
+  });
+
+  ipcMain.handle('tile:authSignOut', () => {
+    firebaseAuthSvc.signOut();
+    return buildBootstrapData();
+  });
+
+  ipcMain.handle('tile:authRefreshProfile', async () => {
+    await firebaseAuthSvc.refreshProfile();
+    return buildBootstrapData();
+  });
+
+  ipcMain.handle('tile:redeemCoupon', async (_e, code: string) => {
+    const result = await firebaseAuthSvc.redeemCoupon(code);
+    if (result.plan.startsWith('PRO')) {
+      const s = db.getSettings();
+      if (!s.hasByokApiKey && s.aiProvider !== 'TILE_PRO_AI') {
+        db.saveSettings({ ...s, aiProvider: 'TILE_PRO_AI' });
+      }
+    }
+    return { result, data: buildBootstrapData() };
+  });
+
+  ipcMain.handle('tile:requestPlanChange', async (_e, planCode: TileSubscriptionPlanCode) => {
+    await firebaseAuthSvc.requestPlanChange(planCode);
+    return buildBootstrapData();
+  });
+
+  ipcMain.handle('tile:cloudSyncNow', async () => {
+    const status = await cloudSyncSvc.pullAndMergeFromCloud(false);
+    const finalStatus = status.direction === 'noop' ? await cloudSyncSvc.pushToCloud() : status;
+    if (finalStatus.restoredAccounts > 0) {
+      void imapSvc.startIdleWatchers();
+      void runSyncAll(0, true).then(() => broadcastDataUpdate());
+    }
+    return { status: finalStatus, data: buildBootstrapData() };
+  });
 }
 
 async function createMainWindow(): Promise<void> {
   const iconPng = resolveResourcePath('build', 'icon.png');
   const devUrl = process.env.VITE_DEV_SERVER_URL;
 
+  let savedBounds: { width?: number; height?: number; x?: number; y?: number; maximized?: boolean } = {};
+  try {
+    const raw = db.getKv('window_bounds');
+    if (raw) savedBounds = JSON.parse(raw) as typeof savedBounds;
+  } catch {
+    // ignore corrupt bounds
+  }
+
   mainWindow = new BrowserWindow({
-    width: 1320,
-    height: 840,
+    width: savedBounds.width && savedBounds.width >= 920 ? savedBounds.width : 1360,
+    height: savedBounds.height && savedBounds.height >= 620 ? savedBounds.height : 860,
+    x: typeof savedBounds.x === 'number' ? savedBounds.x : undefined,
+    y: typeof savedBounds.y === 'number' ? savedBounds.y : undefined,
     minWidth: 920,
     minHeight: 620,
     show: !isSmokeTest,
     title: APP_NAME,
     icon: fs.existsSync(iconPng) ? iconPng : undefined,
     autoHideMenuBar: true,
+    titleBarStyle: process.platform === 'darwin' ? 'hiddenInset' : 'default',
+    trafficLightPosition: process.platform === 'darwin' ? { x: 14, y: 18 } : undefined,
     webPreferences: {
       preload: path.join(__dirname, 'preload.js'),
       contextIsolation: true,
@@ -1040,7 +1443,31 @@ async function createMainWindow(): Promise<void> {
     },
   });
 
-  Menu.setApplicationMenu(null);
+  if (savedBounds.maximized && !isSmokeTest) {
+    mainWindow.maximize();
+  }
+
+  const persistBounds = () => {
+    if (!mainWindow || mainWindow.isDestroyed()) return;
+    const isMax = mainWindow.isMaximized();
+    const b = isMax ? mainWindow.getNormalBounds() : mainWindow.getBounds();
+    db.setKv(
+      'window_bounds',
+      JSON.stringify({ width: b.width, height: b.height, x: b.x, y: b.y, maximized: isMax })
+    );
+  };
+  mainWindow.on('resize', persistBounds);
+  mainWindow.on('move', persistBounds);
+  mainWindow.on('close', (e) => {
+    persistBounds();
+    // Keep background IMAP IDLE alive in system tray when user closes the window
+    if (!isQuitting && !isSmokeTest && tray && db.getSettings().mailPushEnabled) {
+      e.preventDefault();
+      mainWindow?.hide();
+    }
+  });
+
+  setupNativeAppMenu();
 
   mainWindow.webContents.setWindowOpenHandler(({ url }) => {
     if (/^https?:\/\//i.test(url)) {
@@ -1054,10 +1481,41 @@ async function createMainWindow(): Promise<void> {
   } else {
     await mainWindow.loadFile(path.join(resolveAppRoot(), 'dist', 'index.html'));
   }
+
+  if (pendingDeepLinkUrl) {
+    const url = pendingDeepLinkUrl;
+    pendingDeepLinkUrl = null;
+    setTimeout(() => handleExternalDeepLink(url), 400);
+  }
 }
 
 async function bootstrapApp(): Promise<void> {
   app.setName(APP_NAME);
+
+  if (!isSmokeTest) {
+    const gotLock = app.requestSingleInstanceLock();
+    if (!gotLock) {
+      app.quit();
+      return;
+    }
+    app.on('second-instance', (_event, argv) => {
+      if (mainWindow && !mainWindow.isDestroyed()) {
+        if (mainWindow.isMinimized()) mainWindow.restore();
+        mainWindow.show();
+        mainWindow.focus();
+      }
+      const deepLink = argv.find((a) => /^(mailto:|tile:\/\/)/i.test(a));
+      if (deepLink) handleExternalDeepLink(deepLink);
+    });
+  }
+
+  app.on('open-url', (event, url) => {
+    event.preventDefault();
+    handleExternalDeepLink(url);
+  });
+
+  const initialDeepLink = process.argv.find((a) => /^(mailto:|tile:\/\/)/i.test(a));
+  if (initialDeepLink) pendingDeepLinkUrl = initialDeepLink;
   if (process.platform === 'linux') {
     app.commandLine.appendSwitch('ozone-platform-hint', 'auto');
     app.commandLine.appendSwitch('class', APP_ID);
@@ -1079,6 +1537,37 @@ async function bootstrapApp(): Promise<void> {
   outlookSvc = new OutlookService(db, cryptoMgr);
   caldavSvc = new CalDavService(db, cryptoMgr);
   aiSvc = new AiService(db, cryptoMgr);
+  firebaseAuthSvc = new FirebaseAuthService(db, cryptoMgr);
+  aiSvc.setAuthService(firebaseAuthSvc);
+  cloudSyncSvc = new CloudSyncService(db, cryptoMgr, firebaseAuthSvc);
+  const runCloudPull = async () => {
+    if (!firebaseAuthSvc.getCachedProfile()) return;
+    try {
+      const res = await cloudSyncSvc.pullAndMergeFromCloud(false);
+      if (res.direction === 'pulled' || res.direction === 'merged') {
+        if (res.restoredAccounts > 0) {
+          void imapSvc.startIdleWatchers();
+          void runSyncAll(0, true).then(() => broadcastDataUpdate());
+        } else {
+          broadcastDataUpdate();
+        }
+      }
+    } catch {
+      // ignore transient network errors during background poll
+    }
+  };
+  void firebaseAuthSvc
+    .refreshProfile()
+    .then(async (profile) => {
+      if (profile) {
+        await runCloudPull();
+      }
+      broadcastDataUpdate();
+    });
+  // Periodically check for cross-platform changes from Android (every 60s)
+  setInterval(() => {
+    void runCloudPull();
+  }, 60_000);
 
   const settings = db.getSettings();
   diagnostics.setVerbose(settings.debugModeEnabled);
@@ -1096,6 +1585,7 @@ async function bootstrapApp(): Promise<void> {
   });
 
   registerIpcHandlers();
+  setupTray();
   await createMainWindow();
 
   if (isSmokeTest) {
@@ -1133,6 +1623,7 @@ async function bootstrapApp(): Promise<void> {
 }
 
 app.on('before-quit', () => {
+  isQuitting = true;
   if (bgSyncTimer) clearInterval(bgSyncTimer);
   if (digestTimer) clearInterval(digestTimer);
   void imapSvc?.stopIdleWatchers();
@@ -1140,7 +1631,7 @@ app.on('before-quit', () => {
 });
 
 app.on('window-all-closed', () => {
-  if (process.platform !== 'darwin') {
+  if (process.platform !== 'darwin' && (!tray || isQuitting)) {
     app.quit();
   }
 });

@@ -19,12 +19,22 @@ export function formatMessage(
 }
 
 export function detectSystemLanguage(): AppLanguage {
-  if (typeof navigator !== 'undefined') {
-    const lang = (navigator.language || '').toLowerCase();
-    if (lang.startsWith('de')) return 'de';
-    return 'en';
-  }
-  const envLang = (process.env.LANG || process.env.LC_ALL || '').toLowerCase();
-  if (envLang.startsWith('de')) return 'de';
+  const raw =
+    typeof navigator !== 'undefined'
+      ? (navigator.language || '').toLowerCase()
+      : (process.env.LANG || process.env.LC_ALL || '').toLowerCase();
+  if (raw.startsWith('de')) return 'de';
+  if (raw.startsWith('sk')) return 'sk';
+  if (raw.startsWith('es')) return 'es';
+  if (raw.startsWith('fr')) return 'fr';
+  return 'en';
+}
+
+export function normalizeAppLanguage(raw: string | null | undefined): AppLanguage {
+  const code = (raw || '').trim().toLowerCase();
+  if (code.startsWith('de')) return 'de';
+  if (code.startsWith('sk')) return 'sk';
+  if (code.startsWith('es')) return 'es';
+  if (code.startsWith('fr')) return 'fr';
   return 'en';
 }

@@ -7,6 +7,8 @@ import type {
   CalendarSourceInput,
   CalendarSourceTestResult,
   CalendarSourceType,
+  CloudSyncStatus,
+  CouponRedeemResult,
   DraftResult,
   EmailAttachment,
   EmailMessage,
@@ -22,6 +24,7 @@ import type {
   SmartReplyBundle,
   SyncOutcome,
   TaskItem,
+  TileSubscriptionPlanCode,
   UserSettings,
 } from './types';
 
@@ -167,7 +170,21 @@ export interface TileDesktopApi {
   buildDiagnosticsReport: () => Promise<string>;
   clearDiagnostics: () => Promise<AppBootstrapData>;
 
+  // TiLe Account, Auth, Subscriptions & Coupons
+  authSignInEmail: (email: string, password: string) => Promise<AppBootstrapData>;
+  authSignUpEmail: (email: string, password: string, displayName: string) => Promise<AppBootstrapData>;
+  authSignInGoogle: () => Promise<AppBootstrapData>;
+  authSignOut: () => Promise<AppBootstrapData>;
+  authRefreshProfile: () => Promise<AppBootstrapData>;
+  redeemCoupon: (code: string) => Promise<{ result: CouponRedeemResult; data: AppBootstrapData }>;
+  requestPlanChange: (planCode: TileSubscriptionPlanCode) => Promise<AppBootstrapData>;
+  cloudSyncNow: () => Promise<{ status: CloudSyncStatus; data: AppBootstrapData }>;
+
   // Main -> Renderer push events
   onDataUpdated: (cb: (data: AppBootstrapData) => void) => () => void;
   onOpenEmailRequested: (cb: (emailId: string) => void) => () => void;
+  onComposeMailtoRequested: (
+    cb: (payload: { to: string; cc?: string; subject?: string; body?: string }) => void
+  ) => () => void;
+  onQuickActionRequested: (cb: (action: 'compose' | 'sync' | 'settings' | 'command_palette') => void) => () => void;
 }

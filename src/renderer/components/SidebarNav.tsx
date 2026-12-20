@@ -3,9 +3,11 @@ import {
   Calendar,
   CheckSquare,
   Coffee,
+  Crown,
   FileEdit,
   Inbox,
   LayoutDashboard,
+  Lock,
   Newspaper,
   PlusCircle,
   Send,
@@ -14,6 +16,7 @@ import {
   Sparkles,
   Tag,
   Trash2,
+  UserCircle2,
   Users,
 } from 'lucide-react';
 import { ACCOUNT_ACCENT_COLORS } from '../../shared/defaults';
@@ -23,7 +26,9 @@ import {
   MAIL_FOLDERS,
   type MailAccount,
   type MailFolder,
+  type SubscriptionTier,
   type TileTab,
+  type TileUserProfile,
   type UserSettings,
 } from '../../shared/types';
 import { useI18n } from '../state/i18nContext';
@@ -39,10 +44,15 @@ interface SidebarNavProps {
   openTasksCount: number;
   upcomingEventsCount: number;
   contactsCount: number;
+  userProfile: TileUserProfile | null;
+  subscriptionTier: SubscriptionTier;
+  hasPlusAccess: boolean;
+  hasProAccess: boolean;
   onSelectTab: (tab: TileTab) => void;
   onSelectAccount: (accId: string) => void;
   onSelectFolder: (folder: MailFolder) => void;
   onAddAccount: () => void;
+  onOpenAccountSubscription: () => void;
   onOpenSupport: () => void;
 }
 
@@ -68,13 +78,19 @@ export function SidebarNav({
   openTasksCount,
   upcomingEventsCount,
   contactsCount,
+  userProfile,
+  subscriptionTier,
+  hasPlusAccess,
+  hasProAccess,
   onSelectTab,
   onSelectAccount,
   onSelectFolder,
   onAddAccount,
+  onOpenAccountSubscription,
   onOpenSupport,
 }: SidebarNavProps) {
-  const { t } = useI18n();
+  const { t, language } = useI18n();
+  const isDe = language === 'de';
   const totalConnected = accounts.length + (settings.isOutlookConnected ? 1 : 0);
 
   if (collapsed) {
@@ -147,13 +163,31 @@ export function SidebarNav({
                   tab: 'CALENDAR',
                   icon: Calendar,
                   label: t('nav.calendar'),
-                  badge: upcomingEventsCount,
+                  badge: hasPlusAccess ? upcomingEventsCount : undefined,
+                  lockTier: !hasPlusAccess ? 'PLUS' : undefined,
                 },
-                { tab: 'TASKS', icon: CheckSquare, label: t('nav.tasks'), badge: openTasksCount },
-                { tab: 'DIGEST', icon: Sparkles, label: t('nav.digest') },
+                {
+                  tab: 'TASKS',
+                  icon: CheckSquare,
+                  label: t('nav.tasks'),
+                  badge: hasProAccess ? openTasksCount : undefined,
+                  lockTier: !hasProAccess ? 'PRO' : undefined,
+                },
+                {
+                  tab: 'DIGEST',
+                  icon: Sparkles,
+                  label: t('nav.digest'),
+                  lockTier: !hasPlusAccess ? 'PLUS' : undefined,
+                },
                 { tab: 'CONTACTS', icon: Users, label: t('nav.contacts'), badge: contactsCount },
                 { tab: 'SETTINGS', icon: Settings, label: t('nav.settings') },
-              ] as Array<{ tab: TileTab; icon: typeof Inbox; label: string; badge?: number }>
+              ] as Array<{
+                tab: TileTab;
+                icon: typeof Inbox;
+                label: string;
+                badge?: number;
+                lockTier?: 'PLUS' | 'PRO';
+              }>
             ).map((item) => {
               const Icon = item.icon;
               const active = selectedTab === item.tab;
@@ -176,16 +210,31 @@ export function SidebarNav({
                     />
                     <span className="truncate">{item.label}</span>
                   </span>
-                  {item.badge !== undefined && item.badge > 0 && (
+                  {item.lockTier ? (
                     <span
-                      className="px-2 py-0.5 text-[11px] font-bold rounded-full"
+                      className="inline-flex items-center gap-0.5 px-1.5 py-0.5 text-[10px] font-bold rounded-full"
                       style={{
-                        backgroundColor: active ? 'var(--surface)' : 'var(--surface-var)',
-                        color: 'var(--text-secondary)',
+                        backgroundColor:
+                          item.lockTier === 'PRO' ? '#7C3AED22' : 'var(--primary-container)',
+                        color: item.lockTier === 'PRO' ? '#7C3AED' : 'var(--primary)',
                       }}
                     >
-                      {item.badge}
+                      <Lock className="w-2.5 h-2.5" />
+                      {item.lockTier}
                     </span>
+                  ) : (
+                    item.badge !== undefined &&
+                    item.badge > 0 && (
+                      <span
+                        className="px-2 py-0.5 text-[11px] font-bold rounded-full"
+                        style={{
+                          backgroundColor: active ? 'var(--surface)' : 'var(--surface-var)',
+                          color: 'var(--text-secondary)',
+                        }}
+                      >
+                        {item.badge}
+                      </span>
+                    )
                   )}
                 </button>
               );
@@ -364,8 +413,47 @@ export function SidebarNav({
         </div>
       </div>
 
-      {/* Subtle, discreet Buy Me a Coffee footer row per DoctorxCH standard */}
-      <div className="px-3 py-2 border-t" style={{ borderColor: 'var(--outline-var)' }}>
+      {/* TiLe Account & Plan footer */}
+      <div className="px-3 py-2 border-t space-y-1" style={{ borderColor: 'var(--outline-var)' }}>
+        <button
+          type="button"
+          onClick={onOpenAccountSubscription}
+          className="w-full flex items-center justify-between gap-2 px-2.5 py-2 rounded-xl border text-left text-xs transition-colors hover:opacity-90 cursor-pointer"
+          style={{
+            backgroundColor: 'var(--bg)',
+            borderColor: 'var(--outline-var)',
+          }}
+        >
+          <span className="flex items-center gap-2 min-w-0">
+            {subscriptionTier === 'STANDARD' ? (
+              <UserCircle2 className="w-4 h-4 shrink-0" style={{ color: 'var(--primary)' }} />
+            ) : (
+              <Crown
+                className="w-4 h-4 shrink-0"
+                style={{ color: subscriptionTier === 'PRO' ? '#7C3AED' : 'var(--primary)' }}
+              />
+            )}
+            <span className="min-w-0">
+              <span className="block font-bold truncate">
+                {userProfile
+                  ? userProfile.displayName || userProfile.email
+                  : isDe
+                    ? 'TiLe-Konto anmelden'
+                    : 'Sign in to TiLe'}
+              </span>
+              <span className="block text-[10px] truncate" style={{ color: 'var(--text-muted)' }}>
+                {subscriptionTier === 'PRO'
+                  ? 'TiLe Pro'
+                  : subscriptionTier === 'PLUS'
+                    ? 'TiLe Plus'
+                    : isDe
+                      ? 'Standard · Upgrade / Gutschein'
+                      : 'Standard · Upgrade / Coupon'}
+              </span>
+            </span>
+          </span>
+        </button>
+
         <button
           type="button"
           onClick={onOpenSupport}
