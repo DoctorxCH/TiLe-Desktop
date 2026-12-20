@@ -75,6 +75,20 @@ export interface CloudSyncStatus {
   direction: 'pushed' | 'pulled' | 'merged' | 'noop';
 }
 
+export interface PricingConfig {
+  currency: string;
+  plusMonthlyPrice: number;
+  plusYearlyPrice: number;
+  proMonthlyPrice: number;
+  proYearlyPrice: number;
+  discountActive: boolean;
+  discountPercent: number;
+  discountLabel: string;
+  discountCode: string;
+  discountEndsAt: number | null;
+  trialDays: number;
+}
+
 export type AiLanguageMode = 'AUTO_MAIL' | 'DE' | 'EN';
 
 export type AiOutputLength = 'SHORT' | 'MEDIUM' | 'DETAILED';
@@ -551,4 +565,5 @@ export interface AppBootstrapData {
   googleAuthConfigured: boolean;
   weeklyTokenUsage: WeeklyTokenUsage;
   cloudSyncLastAt: number;
+  pricingConfig: PricingConfig;
 }

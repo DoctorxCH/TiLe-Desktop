@@ -263,6 +263,8 @@ const NEWSLETTER_SIGNALS = [
 const PROTECTED_IMPORTANT_SIGNALS = [
   'zahlung im rückstand',
   'zahlungsrückstand',
+  'in verzug',
+  'zahlungsverzug',
   'zahlungserinnerung',
   'mahnung',
   'inkasso',

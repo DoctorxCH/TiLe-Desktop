@@ -508,7 +508,9 @@ export class OutlookService {
             content: params.body,
           },
           toRecipients: params.toList.map((address) => ({ emailAddress: { address } })),
-          ccRecipients: params.ccList.map((address) => ({ emailAddress: { address } })),
+          ...(params.ccList.length > 0
+            ? { ccRecipients: params.ccList.map((address) => ({ emailAddress: { address } })) }
+            : {}),
           attachments:
             params.attachments.length > 0
               ? params.attachments.map((att) => ({
@@ -523,7 +525,8 @@ export class OutlookService {
       }),
     });
     if (!resp.ok) {
-      throw new Error(`Sending via Outlook failed (HTTP ${resp.status}).`);
+      const errBody = await resp.text().catch(() => '');
+      throw new Error(`HTTP ${resp.status}${errBody ? `: ${errBody.slice(0, 180)}` : ''}`);
     }
   }
 

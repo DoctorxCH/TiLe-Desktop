@@ -1,8 +1,10 @@
 import {
   AI_OUTPUT_MAX_TOKENS,
   DEFAULT_AI_PROMPTS,
+  DEFAULT_TILE_PRO_MODEL,
   getCurrentIsoWeekKey,
   PRO_WEEKLY_TOKEN_LIMIT,
+  TILE_PRO_MODELS,
 } from '../shared/defaults';
 import type {
   AiProviderType,
@@ -191,10 +193,10 @@ export class AiService {
         const { idToken } = await this.auth.getAuthContext();
         const maxTokens = AI_OUTPUT_MAX_TOKENS[settings.aiOutputLength];
         const temperature = Math.max(0, Math.min(2, settings.aiTemperature));
-        const model =
-          settings.byokModelName?.trim() ||
-          process.env.TILE_PRO_AI_MODEL?.trim() ||
-          'google/gemini-2.5-flash';
+        const requestedModel = settings.byokModelName?.trim() || '';
+        const model = TILE_PRO_MODELS.some((m) => m.modelId === requestedModel)
+          ? requestedModel
+          : DEFAULT_TILE_PRO_MODEL;
 
         const resp = await fetch(endpoint, {
           method: 'POST',

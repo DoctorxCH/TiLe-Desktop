@@ -38,6 +38,7 @@ import {
   type AiTone,
   type AppContact,
   type ComposeDraftState,
+  type EmailMessage,
   type EmailReviewResult,
   type EncryptionKey,
   type MailAccount,
@@ -55,6 +56,7 @@ interface ComposeModalProps {
   open: boolean;
   initialDraft: ComposeDraftState | null;
   accounts: MailAccount[];
+  emails: EmailMessage[];
   contacts: AppContact[];
   trustedKeys: EncryptionKey[];
   settings: UserSettings;
@@ -87,6 +89,7 @@ export function ComposeModal({
   open,
   initialDraft,
   accounts,
+  emails,
   contacts,
   trustedKeys,
   settings,
@@ -155,16 +158,138 @@ export function ComposeModal({
   const [linkUrl, setLinkUrl] = useState('https://');
   const [confirmSend, setConfirmSend] = useState(false);
   const [showColorMenu, setShowColorMenu] = useState<'text' | 'highlight' | null>(null);
+  const [activeAutocomplete, setActiveAutocomplete] = useState<'to' | 'cc' | null>(null);
+
+  const recipientPool = useMemo(() => {
+    const map = new Map<
+      string,
+      { email: string; name: string; isContact: boolean; isVip: boolean; score: number }
+    >();
+    const isNoReply = (addr: string) =>
+      /^(no-?reply|donotreply|do-not-reply|mailer-daemon|bounce|notifications|newsletter|automated)@/i.test(
+        addr
+      );
+
+    // 1. Saved contacts (highest priority)
+    for (const c of contacts) {
+      const clean = c.email.trim();
+      if (!clean.includes('@')) continue;
+      map.set(clean.toLowerCase(), {
+        email: clean,
+        name: c.name.trim() || clean.split('@')[0],
+        isContact: true,
+        isVip: c.isVip,
+        score: (c.isVip ? 1000 : 500) + (c.lastContactedAt > 0 ? 100 : 0),
+      });
+    }
+
+    // 2. Sent & received email history (like Outlook auto-complete!)
+    for (const m of emails) {
+      if (m.folder === 'SPAM' || m.folder === 'TRASH') continue;
+
+      if (m.folder === 'SENT') {
+        const sentAddrs = `${m.recipients},${m.cc}`
+          .split(/[,;\n]/)
+          .map((s) => s.replace(/^.*<([^>]+)>.*$/, '$1').trim())
+          .filter((s) => s.includes('@') && !isNoReply(s));
+        for (const addr of sentAddrs) {
+          const key = addr.toLowerCase();
+          const prev = map.get(key);
+          if (prev) {
+            prev.score += 40;
+          } else {
+            map.set(key, {
+              email: addr,
+              name: addr.split('@')[0],
+              isContact: false,
+              isVip: false,
+              score: 250,
+            });
+          }
+        }
+      } else {
+        const sender = m.senderEmail.trim();
+        if (sender.includes('@') && !isNoReply(sender)) {
+          const key = sender.toLowerCase();
+          const prev = map.get(key);
+          if (prev) {
+            if (!prev.name && m.senderName) prev.name = m.senderName.trim();
+            prev.score += 10;
+          } else {
+            map.set(key, {
+              email: sender,
+              name: m.senderName.trim() || sender.split('@')[0],
+              isContact: false,
+              isVip: false,
+              score: 120,
+            });
+          }
+        }
+      }
+    }
+
+    return [...map.values()].sort((a, b) => b.score - a.score);
+  }, [contacts, emails]);
+
+  const getFilteredSuggestions = (rawInput: string) => {
+    const parts = rawInput.split(/[,;]/);
+    const currentToken = (parts[parts.length - 1] ?? '').trim().toLowerCase();
+    const alreadyAdded = new Set(
+      parts
+        .slice(0, -1)
+        .map((p) => p.trim().toLowerCase())
+        .filter(Boolean)
+    );
+    if (!currentToken) return [];
+    return recipientPool
+      .filter(
+        (r) =>
+          !alreadyAdded.has(r.email.toLowerCase()) &&
+          (r.email.toLowerCase().includes(currentToken) ||
+            r.name.toLowerCase().includes(currentToken))
+      )
+      .slice(0, 7);
+  };
+
+  const applySuggestion = (field: 'to' | 'cc', selectedEmail: string) => {
+    const raw = field === 'to' ? to : cc;
+    const parts = raw.split(/[,;]/);
+    parts[parts.length - 1] = ` ${selectedEmail}`;
+    const nextVal = parts
+      .map((p) => p.trim())
+      .filter(Boolean)
+      .join(', ') + ', ';
+    if (field === 'to') setTo(nextVal);
+    else setCc(nextVal);
+    setActiveAutocomplete(null);
+  };
+
+  const toSuggestions = useMemo(
+    () => (activeAutocomplete === 'to' ? getFilteredSuggestions(to) : []),
+    [activeAutocomplete, to, recipientPool]
+  );
+  const ccSuggestions = useMemo(
+    () => (activeAutocomplete === 'cc' ? getFilteredSuggestions(cc) : []),
+    [activeAutocomplete, cc, recipientPool]
+  );
 
   const bodyRef = useRef<HTMLTextAreaElement>(null);
+  const wasOpenRef = useRef(false);
 
-  // Sync draft when dialog opens
+  // Sync draft ONLY when dialog transitions closed -> open (never wipe typed text on background settings/sync updates!)
   useEffect(() => {
-    if (!open) return;
+    if (!open) {
+      wasOpenRef.current = false;
+      return;
+    }
+    if (wasOpenRef.current) return;
+    wasOpenRef.current = true;
+
     const defaultFrom =
       initialDraft?.fromAccountId && senderOptions.some((s) => s.id === initialDraft.fromAccountId)
         ? initialDraft.fromAccountId
         : (senderOptions[0]?.id ?? '');
+    const initialSender = senderOptions.find((s) => s.id === defaultFrom) ?? senderOptions[0];
     setFromAccountId(defaultFrom);
     setTo(initialDraft?.to ?? '');
     setCc(initialDraft?.cc ?? '');
@@ -174,7 +299,10 @@ export function ComposeModal({
     setAttachments(initialDraft?.attachments ?? []);
     setEncryptEnabled(initialDraft?.encryptEnabled ?? settings.encryptByDefault);
     setIncludeSignature(initialDraft?.includeSignature ?? settings.signatureEnabled);
-    setSignatureKey(initialDraft?.selectedSignatureKey ?? 'global');
+    setSignatureKey(
+      initialDraft?.selectedSignatureKey ??
+        (initialSender?.customSignature ? 'account' : 'global')
+    );
     setIsHtmlMode(initialDraft?.isHtmlMode ?? settings.sendAsHtml);
     setFontOption(initialDraft?.fontOption ?? settings.defaultFont);
     setFontSizePx(initialDraft?.fontSizePx ?? settings.defaultFontSizePx);
@@ -408,24 +536,74 @@ export function ComposeModal({
               </select>
             </div>
 
-            <div className="flex items-center gap-2">
+            <div className="flex items-center gap-2 relative">
               <label htmlFor="compose-to" className="w-16 font-semibold shrink-0">
                 {t('compose.to')}
               </label>
-              <input
-                id="compose-to"
-                list="tile-contacts-datalist"
-                type="text"
-                value={to}
-                onChange={(e) => setTo(e.target.value)}
-                placeholder={t('compose.to_placeholder')}
-                className="flex-1 px-3 py-1.5 rounded-xl border text-xs"
-                style={{
-                  backgroundColor: 'var(--bg)',
-                  borderColor: 'var(--outline)',
-                  color: 'var(--text)',
-                }}
-              />
+              <div className="relative flex-1">
+                <input
+                  id="compose-to"
+                  type="text"
+                  autoComplete="off"
+                  value={to}
+                  onFocus={() => setActiveAutocomplete('to')}
+                  onBlur={() => setTimeout(() => setActiveAutocomplete((a) => (a === 'to' ? null : a)), 150)}
+                  onChange={(e) => {
+                    setTo(e.target.value);
+                    setActiveAutocomplete('to');
+                  }}
+                  onKeyDown={(e) => {
+                    if ((e.key === 'Enter' || e.key === 'Tab') && toSuggestions.length > 0) {
+                      e.preventDefault();
+                      applySuggestion('to', toSuggestions[0].email);
+                    }
+                  }}
+                  placeholder={t('compose.to_placeholder')}
+                  className="w-full px-3 py-1.5 rounded-xl border text-xs"
+                  style={{
+                    backgroundColor: 'var(--bg)',
+                    borderColor: 'var(--outline)',
+                    color: 'var(--text)',
+                  }}
+                />
+                {toSuggestions.length > 0 && (
+                  <div
+                    className="absolute left-0 right-0 top-full mt-1 z-40 rounded-xl border shadow-xl overflow-hidden max-h-56 overflow-y-auto"
+                    style={{
+                      backgroundColor: 'var(--surface)',
+                      borderColor: 'var(--outline)',
+                    }}
+                  >
+                    {toSuggestions.map((s) => (
+                      <button
+                        key={s.email}
+                        type="button"
+                        onMouseDown={(e) => {
+                          e.preventDefault();
+                          applySuggestion('to', s.email);
+                        }}
+                        className="w-full px-3 py-2 text-left text-xs hover:bg-black/5 dark:hover:bg-white/10 flex items-center justify-between gap-2 cursor-pointer"
+                      >
+                        <span className="min-w-0">
+                          <span className="font-semibold block truncate">{s.name}</span>
+                          <span className="text-[11px] block truncate" style={{ color: 'var(--text-secondary)' }}>
+                            {s.email}
+                          </span>
+                        </span>
+                        <span
+                          className="text-[10px] px-1.5 py-0.5 rounded-full shrink-0 font-semibold"
+                          style={{
+                            backgroundColor: s.isContact ? 'var(--primary-container)' : 'var(--surface-var)',
+                            color: s.isContact ? 'var(--primary)' : 'var(--text-muted)',
+                          }}
+                        >
+                          {s.isVip ? 'VIP' : s.isContact ? 'Kontakt' : 'Verlauf'}
+                        </span>
+                      </button>
+                    ))}
+                  </div>
+                )}
+              </div>
               <button
                 type="button"
                 onClick={() => setShowCc((v) => !v)}
@@ -436,32 +614,74 @@ export function ComposeModal({
               </button>
             </div>
 
-            <datalist id="tile-contacts-datalist">
-              {contacts.map((c) => (
-                <option key={c.id} value={c.email}>
-                  {c.name}
-                </option>
-              ))}
-            </datalist>
-
             {showCc && (
-              <div className="flex items-center gap-2">
+              <div className="flex items-center gap-2 relative">
                 <label htmlFor="compose-cc" className="w-16 font-semibold shrink-0">
                   {t('compose.cc')}
                 </label>
-                <input
-                  id="compose-cc"
-                  list="tile-contacts-datalist"
-                  type="text"
-                  value={cc}
-                  onChange={(e) => setCc(e.target.value)}
-                  className="flex-1 px-3 py-1.5 rounded-xl border text-xs"
-                  style={{
-                    backgroundColor: 'var(--bg)',
-                    borderColor: 'var(--outline)',
-                    color: 'var(--text)',
-                  }}
-                />
+                <div className="relative flex-1">
+                  <input
+                    id="compose-cc"
+                    type="text"
+                    autoComplete="off"
+                    value={cc}
+                    onFocus={() => setActiveAutocomplete('cc')}
+                    onBlur={() => setTimeout(() => setActiveAutocomplete((a) => (a === 'cc' ? null : a)), 150)}
+                    onChange={(e) => {
+                      setCc(e.target.value);
+                      setActiveAutocomplete('cc');
+                    }}
+                    onKeyDown={(e) => {
+                      if ((e.key === 'Enter' || e.key === 'Tab') && ccSuggestions.length > 0) {
+                        e.preventDefault();
+                        applySuggestion('cc', ccSuggestions[0].email);
+                      }
+                    }}
+                    className="w-full px-3 py-1.5 rounded-xl border text-xs"
+                    style={{
+                      backgroundColor: 'var(--bg)',
+                      borderColor: 'var(--outline)',
+                      color: 'var(--text)',
+                    }}
+                  />
+                  {ccSuggestions.length > 0 && (
+                    <div
+                      className="absolute left-0 right-0 top-full mt-1 z-40 rounded-xl border shadow-xl overflow-hidden max-h-56 overflow-y-auto"
+                      style={{
+                        backgroundColor: 'var(--surface)',
+                        borderColor: 'var(--outline)',
+                      }}
+                    >
+                      {ccSuggestions.map((s) => (
+                        <button
+                          key={s.email}
+                          type="button"
+                          onMouseDown={(e) => {
+                            e.preventDefault();
+                            applySuggestion('cc', s.email);
+                          }}
+                          className="w-full px-3 py-2 text-left text-xs hover:bg-black/5 dark:hover:bg-white/10 flex items-center justify-between gap-2 cursor-pointer"
+                        >
+                          <span className="min-w-0">
+                            <span className="font-semibold block truncate">{s.name}</span>
+                            <span className="text-[11px] block truncate" style={{ color: 'var(--text-secondary)' }}>
+                              {s.email}
+                            </span>
+                          </span>
+                          <span
+                            className="text-[10px] px-1.5 py-0.5 rounded-full shrink-0 font-semibold"
+                            style={{
+                              backgroundColor: s.isContact ? 'var(--primary-container)' : 'var(--surface-var)',
+                              color: s.isContact ? 'var(--primary)' : 'var(--text-muted)',
+                            }}
+                          >
+                            {s.isVip ? 'VIP' : s.isContact ? 'Kontakt' : 'Verlauf'}
+                          </span>
+                        </button>
+                      ))}
+                    </div>
+                  )}
+                </div>
               </div>
             )}
 
@@ -998,19 +1218,50 @@ export function ComposeModal({
               dangerouslySetInnerHTML={{ __html: previewHtml }}
             />
           ) : (
-            <textarea
-              ref={bodyRef}
-              rows={11}
-              value={body}
-              onChange={(e) => setBody(e.target.value)}
-              className="w-full p-3.5 rounded-xl border text-sm leading-relaxed resize-y"
+            <div
+              className="rounded-xl border overflow-hidden"
               style={{
                 backgroundColor: 'var(--bg)',
                 borderColor: 'var(--outline)',
-                color: 'var(--text)',
-                fontFamily: isHtmlMode ? MAIL_FONT_FAMILIES[fontOption].cssFamily : undefined,
               }}
-            />
+            >
+              <textarea
+                ref={bodyRef}
+                rows={resolvedSignature && !encryptEnabled ? 9 : 11}
+                value={body}
+                onChange={(e) => setBody(e.target.value)}
+                className="w-full p-3.5 bg-transparent outline-none resize-y block"
+                style={{
+                  color: 'var(--text)',
+                  fontFamily: isHtmlMode ? MAIL_FONT_FAMILIES[fontOption].cssFamily : undefined,
+                  fontSize: isHtmlMode ? `${fontSizePx}px` : '14px',
+                  lineHeight: isHtmlMode ? lineHeight : '1.55',
+                  textAlign: isHtmlMode
+                    ? (alignment.toLowerCase() as 'left' | 'center' | 'right')
+                    : 'left',
+                }}
+              />
+              {resolvedSignature && !encryptEnabled && (
+                <div
+                  className="px-3.5 py-2.5 border-t whitespace-pre-wrap select-none"
+                  style={{
+                    borderColor: 'var(--outline-var)',
+                    color: 'var(--text-secondary)',
+                    fontFamily: isHtmlMode ? MAIL_FONT_FAMILIES[fontOption].cssFamily : undefined,
+                    fontSize: isHtmlMode ? `${Math.max(12, fontSizePx - 1)}px` : '13px',
+                    lineHeight: isHtmlMode ? lineHeight : '1.45',
+                    textAlign: isHtmlMode
+                      ? (alignment.toLowerCase() as 'left' | 'center' | 'right')
+                      : 'left',
+                  }}
+                >
+                  <span className="block text-[10px] uppercase tracking-wider opacity-60 mb-1">
+                    -- Signatur
+                  </span>
+                  {resolvedSignature}
+                </div>
+              )}
+            </div>
           )}
 
           {/* Attachments chips */}

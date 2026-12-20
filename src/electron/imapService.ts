@@ -533,6 +533,9 @@ export class ImapService {
       port: params.account.smtpPort,
       secure: params.account.smtpSecurity === 'SSL_TLS',
       requireTLS: params.account.smtpSecurity === 'STARTTLS',
+      connectionTimeout: 15_000,
+      greetingTimeout: 15_000,
+      socketTimeout: 30_000,
       auth: {
         user: params.account.username,
         pass: plainPassword,

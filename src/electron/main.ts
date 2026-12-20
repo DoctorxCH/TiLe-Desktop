@@ -216,6 +216,7 @@ function buildBootstrapData(): AppBootstrapData {
     googleAuthConfigured: firebaseAuthSvc.isGoogleAuthConfigured(),
     weeklyTokenUsage: aiSvc.getWeeklyTokenUsage(),
     cloudSyncLastAt: cloudSyncSvc.getLastSyncedAt(),
+    pricingConfig: firebaseAuthSvc.getCachedPricingConfig(),
   };
 }
 
@@ -882,29 +883,43 @@ function registerIpcHandlers(): void {
       let usedSenderEmail = settings.outlookEmail || 'local@tile.desktop';
 
       if (acc) {
-        await imapSvc.sendEmail({
-          account: acc,
-          toList: params.toList,
-          ccList: params.ccList,
-          subject: params.subject,
-          plainBody: finalPlain,
-          htmlBody: finalHtml,
-          attachments: params.attachments,
-        });
+        try {
+          await imapSvc.sendEmail({
+            account: acc,
+            toList: params.toList,
+            ccList: params.ccList,
+            subject: params.subject,
+            plainBody: finalPlain,
+            htmlBody: finalHtml,
+            attachments: params.attachments,
+          });
+        } catch (err) {
+          const msg = err instanceof Error ? err.message : String(err);
+          diagnostics.record('ERROR', 'SmtpSend', `Failed via ${acc.email}: ${msg}`);
+          throw new Error(`Senden über ${acc.email} fehlgeschlagen: ${msg}`);
+        }
         sentVia = acc.email;
         usedAccountId = acc.id;
         usedSenderName = acc.displayName;
         usedSenderEmail = acc.email;
       } else if (settings.isOutlookConnected) {
-        await outlookSvc.sendEmail({
-          toList: params.toList,
-          ccList: params.ccList,
-          subject: params.subject,
-          body: finalHtml || finalPlain,
-          isHtml: Boolean(finalHtml),
-          attachments: params.attachments,
-        });
+        try {
+          await outlookSvc.sendEmail({
+            toList: params.toList,
+            ccList: params.ccList,
+            subject: params.subject,
+            body: finalHtml || finalPlain,
+            isHtml: Boolean(finalHtml),
+            attachments: params.attachments,
+          });
+        } catch (err) {
+          const msg = err instanceof Error ? err.message : String(err);
+          diagnostics.record('ERROR', 'OutlookSend', `Failed via Outlook: ${msg}`);
+          throw new Error(`Senden über Outlook fehlgeschlagen: ${msg}`);
+        }
         sentVia = settings.outlookEmail || 'Microsoft Outlook';
+      } else {
+        throw new Error('Kein gültiges Absenderkonto verbunden. Bitte wähle ein aktives E-Mail-Konto.');
       }
 
       const sentId = `sent_${crypto.randomUUID()}`;
@@ -949,9 +964,38 @@ function registerIpcHandlers(): void {
         },
       ]);
 
+      // Auto-record sent recipients into contacts (so they autocomplete & sync across devices!)
+      const existingContacts = db.listContacts();
+      const byEmail = new Map(existingContacts.map((c) => [c.email.trim().toLowerCase(), c]));
+      let contactsTouched = false;
+      for (const rawAddr of [...params.toList, ...params.ccList]) {
+        const clean = rawAddr.replace(/^.*<([^>]+)>.*$/, '$1').trim();
+        if (!clean.includes('@')) continue;
+        const existing = byEmail.get(clean.toLowerCase());
+        if (existing) {
+          db.upsertContact({ ...existing, lastContactedAt: Date.now() });
+        } else {
+          const nameGuess = clean.split('@')[0].replace(/[._-]+/g, ' ');
+          db.upsertContact({
+            name: nameGuess.charAt(0).toUpperCase() + nameGuess.slice(1),
+            email: clean,
+            phone: '',
+            company: '',
+            notes: '',
+            isVip: false,
+            avatarColorIndex: Math.abs(clean.length) % 6,
+            createdAt: Date.now(),
+            lastContactedAt: Date.now(),
+          });
+        }
+        contactsTouched = true;
+      }
+      if (contactsTouched) scheduleCloudSyncPush();
+
       if (params.existingDraftId) {
         db.deleteEmailById(params.existingDraftId);
       }
+      db.flushSync();
       return { sentVia, data: buildBootstrapData() };
     });
 
@@ -1054,17 +1098,22 @@ function registerIpcHandlers(): void {
   // --- Contacts ---
   ipcMain.handle('tile:upsertContact', (_e, c: Omit<AppContact, 'id'> & { id?: number }) => {
     db.upsertContact(c);
+    scheduleCloudSyncPush();
     return buildBootstrapData();
   });
 
   ipcMain.handle('tile:toggleContactVip', (_e, id: number) => {
     const existing = db.listContacts().find((c) => c.id === id);
-    if (existing) db.setContactVip(id, !existing.isVip);
+    if (existing) {
+      db.setContactVip(id, !existing.isVip);
+      scheduleCloudSyncPush();
+    }
     return buildBootstrapData();
   });
 
   ipcMain.handle('tile:deleteContact', (_e, id: number) => {
     db.deleteContact(id);
+    scheduleCloudSyncPush();
     return buildBootstrapData();
   });
 
@@ -1379,7 +1428,10 @@ function registerIpcHandlers(): void {
   });
 
   ipcMain.handle('tile:authRefreshProfile', async () => {
-    await firebaseAuthSvc.refreshProfile();
+    await Promise.all([
+      firebaseAuthSvc.refreshProfile(),
+      firebaseAuthSvc.fetchPricingConfig(),
+    ]);
     return buildBootstrapData();
   });
 
@@ -1556,14 +1608,15 @@ async function bootstrapApp(): Promise<void> {
       // ignore transient network errors during background poll
     }
   };
-  void firebaseAuthSvc
-    .refreshProfile()
-    .then(async (profile) => {
-      if (profile) {
-        await runCloudPull();
-      }
-      broadcastDataUpdate();
-    });
+  void Promise.all([
+    firebaseAuthSvc.refreshProfile(),
+    firebaseAuthSvc.fetchPricingConfig(),
+  ]).then(async ([profile]) => {
+    if (profile) {
+      await runCloudPull();
+    }
+    broadcastDataUpdate();
+  });
   // Periodically check for cross-platform changes from Android (every 60s)
   setInterval(() => {
     void runCloudPull();

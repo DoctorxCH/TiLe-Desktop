@@ -1,10 +1,89 @@
 import type {
   MailFontOption,
+  PricingConfig,
   SubscriptionTier,
   TileSubscriptionPlanCode,
   TileUserProfile,
   UserSettings,
 } from './types';
+
+export const DEFAULT_PRICING_CONFIG: PricingConfig = {
+  currency: 'CHF',
+  plusMonthlyPrice: 3,
+  plusYearlyPrice: 30,
+  proMonthlyPrice: 5,
+  proYearlyPrice: 50,
+  discountActive: false,
+  discountPercent: 0,
+  discountLabel: '',
+  discountCode: '',
+  discountEndsAt: null,
+  trialDays: 7,
+};
+
+export function isDiscountCurrentlyActive(pricing: PricingConfig, nowMs = Date.now()): boolean {
+  if (!pricing.discountActive || pricing.discountPercent <= 0 || pricing.discountPercent >= 100) {
+    return false;
+  }
+  if (pricing.discountEndsAt != null && pricing.discountEndsAt < nowMs) {
+    return false;
+  }
+  return true;
+}
+
+function formatMoneyAmount(currency: string, amount: number): string {
+  const isWhole = Math.abs(amount - Math.round(amount)) < 0.005;
+  const formatted = isWhole ? `${Math.round(amount)}.–` : amount.toFixed(2);
+  return `${currency} ${formatted}`;
+}
+
+export function formatDynamicPlanPrice(
+  planCode: TileSubscriptionPlanCode,
+  pricing: PricingConfig,
+  isDe = true
+): { currentLabel: string; originalLabel: string | null; hasDiscount: boolean } {
+  if (planCode === 'FREE') {
+    return {
+      currentLabel: isDe ? 'Kostenlos' : 'Free',
+      originalLabel: null,
+      hasDiscount: false,
+    };
+  }
+  const period =
+    planCode === 'PLUS_YEARLY' || planCode === 'PRO_YEARLY'
+      ? isDe
+        ? 'Jahr'
+        : 'Year'
+      : isDe
+        ? 'Monat'
+        : 'Month';
+  const basePrice =
+    planCode === 'PLUS_MONTHLY'
+      ? pricing.plusMonthlyPrice
+      : planCode === 'PLUS_YEARLY'
+        ? pricing.plusYearlyPrice
+        : planCode === 'PRO_MONTHLY'
+          ? pricing.proMonthlyPrice
+          : pricing.proYearlyPrice;
+
+  const activeSale = isDiscountCurrentlyActive(pricing);
+  if (activeSale) {
+    const discounted = Math.max(
+      0,
+      Math.round(basePrice * (1 - pricing.discountPercent / 100) * 100) / 100
+    );
+    return {
+      currentLabel: `${formatMoneyAmount(pricing.currency, discounted)} / ${period}`,
+      originalLabel: `${formatMoneyAmount(pricing.currency, basePrice)} / ${period}`,
+      hasDiscount: true,
+    };
+  }
+  return {
+    currentLabel: `${formatMoneyAmount(pricing.currency, basePrice)} / ${period}`,
+    originalLabel: null,
+    hasDiscount: false,
+  };
+}
 
 export const PRO_WEEKLY_TOKEN_LIMIT = 100_000;
 
@@ -14,11 +93,20 @@ export interface OpenRouterQuickModel {
   provider: string;
 }
 
+export const DEFAULT_TILE_PRO_MODEL = 'anthropic/claude-haiku-5.5';
+
+export const TILE_PRO_MODELS: readonly OpenRouterQuickModel[] = [
+  { label: 'Claude Haiku 5.5 (Standard)', modelId: 'anthropic/claude-haiku-5.5', provider: 'Anthropic' },
+  { label: 'Gemma 4 26B', modelId: 'google/gemma-4-26b-a4b-it', provider: 'Google' },
+  { label: 'GPT-6 Luna', modelId: 'openai/gpt-6-luna', provider: 'OpenAI' },
+  { label: 'Qwen 3.7 Flash', modelId: 'qwen/qwen3.7-flash', provider: 'Qwen' },
+] as const;
+
 export const OPENROUTER_QUICK_MODELS: readonly OpenRouterQuickModel[] = [
-  { label: 'Claude', modelId: 'anthropic/claude-sonnet-4', provider: 'Anthropic' },
-  { label: 'ChatGPT', modelId: 'openai/gpt-4o-mini', provider: 'OpenAI' },
-  { label: 'DeepSeek', modelId: 'deepseek/deepseek-chat-v3-0324', provider: 'DeepSeek' },
-  { label: 'Gemini', modelId: 'google/gemini-2.5-flash', provider: 'Google' },
+  { label: 'Claude', modelId: 'anthropic/claude-haiku-5.5', provider: 'Anthropic' },
+  { label: 'ChatGPT', modelId: 'openai/gpt-6-luna', provider: 'OpenAI' },
+  { label: 'Gemma', modelId: 'google/gemma-4-26b-a4b-it', provider: 'Google' },
+  { label: 'Qwen', modelId: 'qwen/qwen3.7-flash', provider: 'Qwen' },
 ] as const;
 
 export interface SubscriptionPlanMeta {
@@ -137,12 +225,30 @@ export const ACCOUNT_ACCENT_COLORS = [
 ] as const;
 
 export const MAIL_FONT_FAMILIES: Record<MailFontOption, { label: string; cssFamily: string }> = {
-  SANS: { label: 'Sans-Serif (Modern)', cssFamily: 'Arial, Helvetica, sans-serif' },
-  SERIF: { label: 'Georgia (Classic)', cssFamily: "Georgia, 'Times New Roman', serif" },
-  VERDANA: { label: 'Verdana (Clear)', cssFamily: 'Verdana, Geneva, sans-serif' },
-  TAHOMA: { label: 'Tahoma (Compact)', cssFamily: 'Tahoma, Geneva, sans-serif' },
-  TREBUCHET: { label: 'Trebuchet (Elegant)', cssFamily: "'Trebuchet MS', Helvetica, sans-serif" },
-  MONO: { label: 'Monospace (Technical)', cssFamily: "'Courier New', Courier, monospace" },
+  SANS: {
+    label: 'Sans-Serif (Modern)',
+    cssFamily: "'Plus Jakarta Sans', 'Liberation Sans', Arial, Helvetica, sans-serif",
+  },
+  SERIF: {
+    label: 'Georgia (Classic)',
+    cssFamily: "Georgia, 'Liberation Serif', 'DejaVu Serif', 'Times New Roman', serif",
+  },
+  VERDANA: {
+    label: 'Verdana (Clear)',
+    cssFamily: "Verdana, 'DejaVu Sans', 'Bitstream Vera Sans', Geneva, sans-serif",
+  },
+  TAHOMA: {
+    label: 'Tahoma (Compact)',
+    cssFamily: "Tahoma, 'Cantarell', 'Noto Sans', 'Ubuntu', Geneva, sans-serif",
+  },
+  TREBUCHET: {
+    label: 'Trebuchet (Elegant)',
+    cssFamily: "'Trebuchet MS', 'URW Palladio L', 'Palatino Linotype', Palatino, serif",
+  },
+  MONO: {
+    label: 'Monospace (Technical)',
+    cssFamily: "'JetBrains Mono', 'DejaVu Sans Mono', 'Liberation Mono', 'Courier New', monospace",
+  },
 };
 
 export const READER_SCALE_PERCENT: Record<UserSettings['readerTextScale'], number> = {

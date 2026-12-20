@@ -56,6 +56,18 @@ export interface SyncedCalendarSource {
   isEnabled: boolean;
 }
 
+export interface SyncedContact {
+  name: string;
+  email: string;
+  phone: string;
+  company: string;
+  notes: string;
+  isVip: boolean;
+  avatarColorIndex: number;
+  createdAt: number;
+  lastContactedAt: number;
+}
+
 export interface SyncedOutlookSession {
   isConnected: boolean;
   email: string;
@@ -70,6 +82,7 @@ export interface CloudSyncPayload {
   accounts: SyncedImapAccount[];
   filterRules: SyncedFilterRule[];
   calendarSources: SyncedCalendarSource[];
+  contacts?: SyncedContact[];
 }
 
 export interface CloudSyncStatus {
@@ -77,6 +90,7 @@ export interface CloudSyncStatus {
   restoredAccounts: number;
   restoredRules: number;
   restoredCalendars: number;
+  restoredContacts?: number;
   direction: 'pushed' | 'pulled' | 'merged' | 'noop';
 }
 
@@ -290,6 +304,18 @@ export class CloudSyncService {
       };
     });
 
+    const contacts: SyncedContact[] = this.db.listContacts().map((c) => ({
+      name: c.name,
+      email: c.email,
+      phone: c.phone,
+      company: c.company,
+      notes: c.notes,
+      isVip: c.isVip,
+      avatarColorIndex: c.avatarColorIndex,
+      createdAt: c.createdAt,
+      lastContactedAt: c.lastContactedAt,
+    }));
+
     return {
       settings: this.buildPortableSettings(settings),
       byokApiKeySync: plainByok ? encryptSyncSecret(plainByok, uid) : '',
@@ -297,6 +323,7 @@ export class CloudSyncService {
       accounts,
       filterRules,
       calendarSources,
+      contacts,
     };
   }
 
@@ -544,21 +571,75 @@ export class CloudSyncService {
       restoredCalendars++;
     }
 
+    // 6. Restore & merge contacts (deduplicated by lowercase email)
+    let restoredContacts = 0;
+    const existingContacts = this.db.listContacts();
+    const existingContactByEmail = new Map(
+      existingContacts.map((c) => [c.email.trim().toLowerCase(), c])
+    );
+    for (const rc of payload.contacts ?? []) {
+      const cleanEmail = (rc.email || '').trim();
+      if (!cleanEmail.includes('@')) continue;
+      const key = cleanEmail.toLowerCase();
+      const prev = existingContactByEmail.get(key);
+      if (!prev) {
+        this.db.upsertContact({
+          name: (rc.name || '').trim() || cleanEmail.split('@')[0],
+          email: cleanEmail,
+          phone: rc.phone || '',
+          company: rc.company || '',
+          notes: rc.notes || '',
+          isVip: Boolean(rc.isVip),
+          avatarColorIndex: rc.avatarColorIndex ?? Math.abs(cleanEmail.length) % 6,
+          createdAt: rc.createdAt || Date.now(),
+          lastContactedAt: rc.lastContactedAt || 0,
+        });
+        restoredContacts++;
+      } else {
+        // Merge richer fields / VIP status if remote has newer info
+        const mergedLastContacted = Math.max(prev.lastContactedAt, rc.lastContactedAt || 0);
+        if (
+          (!prev.phone && rc.phone) ||
+          (!prev.company && rc.company) ||
+          (!prev.notes && rc.notes) ||
+          (rc.isVip && !prev.isVip) ||
+          mergedLastContacted > prev.lastContactedAt
+        ) {
+          this.db.upsertContact({
+            ...prev,
+            name: prev.name || rc.name || cleanEmail.split('@')[0],
+            phone: prev.phone || rc.phone || '',
+            company: prev.company || rc.company || '',
+            notes: prev.notes || rc.notes || '',
+            isVip: prev.isVip || Boolean(rc.isVip),
+            lastContactedAt: mergedLastContacted,
+          });
+        }
+      }
+    }
+
     const effectiveTs = remoteUpdatedAt || Date.now();
     this.setLastSyncedAt(effectiveTs);
 
-    // If local device had accounts that weren't in cloud yet, push merged bundle back!
+    // If local device had accounts or contacts not in cloud yet, push merged bundle back!
     const remoteEmails = new Set((payload.accounts ?? []).map((a) => a.email.toLowerCase()));
     const hasLocalOnlyAccounts = existingAccounts.some(
       (a) => !remoteEmails.has(a.email.toLowerCase())
     );
-    if (hasLocalOnlyAccounts) {
+    const remoteContactEmails = new Set(
+      (payload.contacts ?? []).map((c) => (c.email || '').trim().toLowerCase())
+    );
+    const hasLocalOnlyContacts = existingContacts.some(
+      (c) => !remoteContactEmails.has(c.email.trim().toLowerCase())
+    );
+    if (hasLocalOnlyAccounts || hasLocalOnlyContacts) {
       await this.pushToCloud();
       return {
         lastSyncedAt: Date.now(),
-        restoredAccounts,
+        restoredAccounts: restoredAccounts + (restoredOutlook ? 1 : 0),
         restoredRules,
         restoredCalendars,
+        restoredContacts,
         direction: 'merged',
       };
     }
@@ -566,13 +647,14 @@ export class CloudSyncService {
     diagnostics.record(
       'SYNC',
       'CloudSync',
-      `Pulled cloud bundle: +${restoredAccounts} account(s), +${restoredRules} rule(s), +${restoredCalendars} calendar(s)`
+      `Pulled cloud bundle: +${restoredAccounts} account(s), +${restoredRules} rule(s), +${restoredCalendars} calendar(s), +${restoredContacts} contact(s)`
     );
     return {
       lastSyncedAt: effectiveTs,
       restoredAccounts: restoredAccounts + (restoredOutlook ? 1 : 0),
       restoredRules,
       restoredCalendars,
+      restoredContacts,
       direction: 'pulled',
     };
   }

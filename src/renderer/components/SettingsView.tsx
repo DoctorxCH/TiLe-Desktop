@@ -20,9 +20,11 @@ import {
 import {
   ACCOUNT_ACCENT_COLORS,
   DEFAULT_AI_PROMPTS,
+  DEFAULT_TILE_PRO_MODEL,
   MAIL_FONT_FAMILIES,
   OPENROUTER_QUICK_MODELS,
   parseVipSenders,
+  TILE_PRO_MODELS,
 } from '../../shared/defaults';
 import { formatMessage } from '../../shared/i18n';
 import {
@@ -182,7 +184,11 @@ export function SettingsView({
     setAiProvider(p);
     if (p === 'TILE_PRO_AI') {
       setByokBaseUrl('https://openrouter.ai/api/v1');
-      setByokModel('google/gemini-2.5-flash');
+      setByokModel(
+        TILE_PRO_MODELS.some((m) => m.modelId === byokModel)
+          ? byokModel
+          : DEFAULT_TILE_PRO_MODEL
+      );
     } else if (p === 'BYOK_GEMINI') {
       setByokBaseUrl('https://generativelanguage.googleapis.com/v1beta');
       setByokModel('gemini-2.5-flash');
@@ -748,32 +754,29 @@ export function SettingsView({
                     />
                   </div>
                   <div className="space-y-1">
-                    <p className="text-[11px] font-semibold" style={{ color: 'var(--text-secondary)' }}>
-                      {isDe ? 'Modell (TiLe OpenRouter Pro API):' : 'Model (TiLe OpenRouter Pro API):'}
-                    </p>
-                    <div className="flex items-center gap-1.5 flex-wrap">
-                      {OPENROUTER_QUICK_MODELS.map((qm) => {
-                        const selected =
-                          (byokModel || 'google/gemini-2.5-flash') === qm.modelId;
-                        return (
-                          <button
-                            key={qm.modelId}
-                            type="button"
-                            onClick={() => setByokModel(qm.modelId)}
-                            className="px-2.5 py-1 rounded-full border text-[11px] font-semibold cursor-pointer"
-                            style={{
-                              backgroundColor: selected
-                                ? 'var(--primary-container)'
-                                : 'var(--surface)',
-                              borderColor: selected ? 'var(--primary)' : 'var(--outline)',
-                              color: selected ? 'var(--primary)' : 'var(--text)',
-                            }}
-                          >
-                            {qm.label}
-                          </button>
-                        );
-                      })}
-                    </div>
+                    <label className="block text-[11px] font-semibold" style={{ color: 'var(--text-secondary)' }}>
+                      {isDe ? 'KI-Modell (TiLe Pro):' : 'AI Model (TiLe Pro):'}
+                    </label>
+                    <select
+                      value={
+                        TILE_PRO_MODELS.some((m) => m.modelId === byokModel)
+                          ? byokModel
+                          : DEFAULT_TILE_PRO_MODEL
+                      }
+                      onChange={(e) => setByokModel(e.target.value)}
+                      className="w-full px-3 py-2 rounded-xl border text-xs"
+                      style={{
+                        backgroundColor: 'var(--surface)',
+                        borderColor: 'var(--outline)',
+                        color: 'var(--text)',
+                      }}
+                    >
+                      {TILE_PRO_MODELS.map((qm) => (
+                        <option key={qm.modelId} value={qm.modelId}>
+                          {qm.label} ({qm.modelId})
+                        </option>
+                      ))}
+                    </select>
                   </div>
                 </div>
               ) : (

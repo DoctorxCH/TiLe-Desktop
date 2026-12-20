@@ -286,8 +286,8 @@ export function InboxView({
       {/* Left pane: Toolbar + Message list */}
       <section
         aria-label={t(`folder.${selectedFolder}`)}
-        className={`flex flex-col min-h-0 border-r shrink-0 ${
-          selectedEmail ? 'hidden lg:flex lg:w-[400px] xl:w-[430px]' : 'flex-1'
+        className={`flex flex-col min-h-0 min-w-0 overflow-hidden border-r shrink-0 ${
+          selectedEmail ? 'hidden lg:flex lg:w-[420px] xl:w-[450px]' : 'w-full lg:w-[420px] xl:w-[450px]'
         }`}
         style={{
           borderColor: 'var(--outline-var)',
@@ -736,50 +736,57 @@ export function InboxView({
                       )}
                     </div>
 
-                    {/* Quick hover actions + Star */}
-                    <div className="flex items-center gap-0.5 shrink-0 self-center">
-                      <div className="hidden group-hover:flex items-center gap-0.5">
+                    {/* Floating hover actions (zero layout shift!) */}
+                    <div
+                      className="opacity-0 pointer-events-none group-hover:opacity-100 group-hover:pointer-events-auto transition-opacity absolute right-10 top-1/2 -translate-y-1/2 z-10 flex items-center gap-0.5 px-1.5 py-1 rounded-xl border shadow-sm"
+                      style={{
+                        backgroundColor: 'var(--surface)',
+                        borderColor: 'var(--outline-var)',
+                      }}
+                    >
+                      <button
+                        type="button"
+                        title={mail.isRead ? t('inbox.mark_unread') : t('inbox.mark_read')}
+                        onClick={(e) => {
+                          e.stopPropagation();
+                          void onMarkRead([mail.id], !mail.isRead);
+                        }}
+                        className="p-1 rounded-lg hover:bg-black/10 dark:hover:bg-white/10 cursor-pointer"
+                      >
+                        {mail.isRead ? (
+                          <Mail className="w-3.5 h-3.5" />
+                        ) : (
+                          <MailOpen className="w-3.5 h-3.5" />
+                        )}
+                      </button>
+                      {mail.folder !== 'ARCHIVE' && (
                         <button
                           type="button"
-                          title={mail.isRead ? t('inbox.mark_unread') : t('inbox.mark_read')}
+                          title={t('inbox.archive')}
                           onClick={(e) => {
                             e.stopPropagation();
-                            void onMarkRead([mail.id], !mail.isRead);
+                            void onMoveEmails([mail.id], 'ARCHIVE');
                           }}
                           className="p-1 rounded-lg hover:bg-black/10 dark:hover:bg-white/10 cursor-pointer"
                         >
-                          {mail.isRead ? (
-                            <Mail className="w-3.5 h-3.5" />
-                          ) : (
-                            <MailOpen className="w-3.5 h-3.5" />
-                          )}
+                          <Archive className="w-3.5 h-3.5" />
                         </button>
-                        {mail.folder !== 'ARCHIVE' && (
-                          <button
-                            type="button"
-                            title={t('inbox.archive')}
-                            onClick={(e) => {
-                              e.stopPropagation();
-                              void onMoveEmails([mail.id], 'ARCHIVE');
-                            }}
-                            className="p-1 rounded-lg hover:bg-black/10 dark:hover:bg-white/10 cursor-pointer"
-                          >
-                            <Archive className="w-3.5 h-3.5" />
-                          </button>
-                        )}
-                        <button
-                          type="button"
-                          title={t('inbox.delete')}
-                          onClick={(e) => {
-                            e.stopPropagation();
-                            void requestDelete([mail.id]);
-                          }}
-                          className="p-1 rounded-lg hover:bg-red-500/15 text-red-600 dark:text-red-400 cursor-pointer"
-                        >
-                          <Trash2 className="w-3.5 h-3.5" />
-                        </button>
-                      </div>
+                      )}
+                      <button
+                        type="button"
+                        title={t('inbox.delete')}
+                        onClick={(e) => {
+                          e.stopPropagation();
+                          void requestDelete([mail.id]);
+                        }}
+                        className="p-1 rounded-lg hover:bg-red-500/15 text-red-600 dark:text-red-400 cursor-pointer"
+                      >
+                        <Trash2 className="w-3.5 h-3.5" />
+                      </button>
+                    </div>
 
+                    {/* Star button (fixed slot) */}
+                    <div className="flex items-center shrink-0 self-center">
                       <button
                         type="button"
                         title={t('detail.star')}

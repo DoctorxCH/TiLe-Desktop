@@ -1,9 +1,10 @@
 import crypto from 'node:crypto';
 import http from 'node:http';
 import { shell } from 'electron';
-import { planCodeToTier } from '../shared/defaults';
+import { DEFAULT_PRICING_CONFIG, planCodeToTier } from '../shared/defaults';
 import type {
   CouponRedeemResult,
+  PricingConfig,
   TileSubscriptionPlanCode,
   TileUserProfile,
 } from '../shared/types';
@@ -17,6 +18,7 @@ const DEFAULT_FIRESTORE_DB_ID = PRODUCTION_CONFIG.firestoreDatabaseId;
 
 const KV_AUTH_REFRESH_TOKEN = 'firebase_enc_refresh_token';
 const KV_AUTH_PROFILE = 'firebase_cached_profile';
+const KV_PRICING_CONFIG = 'firebase_cached_pricing';
 
 interface FirebaseAuthRestResponse {
   idToken: string;
@@ -32,6 +34,8 @@ interface FirestoreValue {
   stringValue?: string;
   booleanValue?: boolean;
   timestampValue?: string;
+  integerValue?: string;
+  doubleValue?: number;
   nullValue?: null;
 }
 
@@ -615,6 +619,55 @@ export class FirebaseAuthService {
       plan,
       message: json.message || `Gutschein eingelöst! Dein Plan ist jetzt ${plan}.`,
     };
+  }
+
+  getCachedPricingConfig(): PricingConfig {
+    const raw = this.db.getKv(KV_PRICING_CONFIG);
+    if (!raw) return DEFAULT_PRICING_CONFIG;
+    try {
+      return { ...DEFAULT_PRICING_CONFIG, ...(JSON.parse(raw) as Partial<PricingConfig>) };
+    } catch {
+      return DEFAULT_PRICING_CONFIG;
+    }
+  }
+
+  async fetchPricingConfig(): Promise<PricingConfig> {
+    try {
+      const url = `https://firestore.googleapis.com/v1/projects/${encodeURIComponent(
+        this.getProjectId()
+      )}/databases/${encodeURIComponent(this.getDatabaseId())}/documents/config/pricing`;
+      const resp = await fetch(url);
+      if (!resp.ok) return this.getCachedPricingConfig();
+      const doc = (await resp.json()) as FirestoreDocument;
+      const f = doc.fields || {};
+      const readNum = (v: FirestoreValue | undefined, fallback: number): number => {
+        if (typeof v?.doubleValue === 'number') return v.doubleValue;
+        if (typeof v?.integerValue === 'string') {
+          const n = Number(v.integerValue);
+          if (Number.isFinite(n)) return n;
+        }
+        return fallback;
+      };
+      const endsIso = f.discountEndsAt?.timestampValue;
+      const endsMs = endsIso ? Date.parse(endsIso) : null;
+      const config: PricingConfig = {
+        currency: f.currency?.stringValue?.trim() || DEFAULT_PRICING_CONFIG.currency,
+        plusMonthlyPrice: readNum(f.plusMonthlyPrice, DEFAULT_PRICING_CONFIG.plusMonthlyPrice),
+        plusYearlyPrice: readNum(f.plusYearlyPrice, DEFAULT_PRICING_CONFIG.plusYearlyPrice),
+        proMonthlyPrice: readNum(f.proMonthlyPrice, DEFAULT_PRICING_CONFIG.proMonthlyPrice),
+        proYearlyPrice: readNum(f.proYearlyPrice, DEFAULT_PRICING_CONFIG.proYearlyPrice),
+        discountActive: Boolean(f.discountActive?.booleanValue),
+        discountPercent: Math.max(0, Math.min(99, Math.round(readNum(f.discountPercent, 0)))),
+        discountLabel: f.discountLabel?.stringValue?.trim() || '',
+        discountCode: f.discountCode?.stringValue?.trim().toUpperCase() || '',
+        discountEndsAt: endsMs && !Number.isNaN(endsMs) ? endsMs : null,
+        trialDays: Math.max(0, Math.round(readNum(f.trialDays, DEFAULT_PRICING_CONFIG.trialDays))),
+      };
+      this.db.setKv(KV_PRICING_CONFIG, JSON.stringify(config));
+      return config;
+    } catch {
+      return this.getCachedPricingConfig();
+    }
   }
 
   signOut(): void {

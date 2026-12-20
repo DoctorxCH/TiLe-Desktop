@@ -10,9 +10,14 @@ import {
   Tag,
   UserCheck,
 } from 'lucide-react';
-import { SUBSCRIPTION_PLANS } from '../../shared/defaults';
+import {
+  formatDynamicPlanPrice,
+  isDiscountCurrentlyActive,
+  SUBSCRIPTION_PLANS,
+} from '../../shared/defaults';
 import type {
   AppBootstrapData,
+  PricingConfig,
   SubscriptionTier,
   TileSubscriptionPlanCode,
   TileUserProfile,
@@ -31,6 +36,7 @@ interface AccountSubscriptionDialogProps {
   googleAuthConfigured: boolean;
   weeklyTokenUsage: WeeklyTokenUsage;
   cloudSyncLastAt: number;
+  pricingConfig: PricingConfig;
   onClose: () => void;
   onRefreshData: (next: AppBootstrapData) => void;
   onShowToast: (msg: string, isError?: boolean) => void;
@@ -45,6 +51,7 @@ export function AccountSubscriptionDialog({
   googleAuthConfigured,
   weeklyTokenUsage,
   cloudSyncLastAt,
+  pricingConfig,
   onClose,
   onRefreshData,
   onShowToast,
@@ -502,14 +509,54 @@ export function AccountSubscriptionDialog({
           )}
         </div>
 
+        {/* Active Discount Banner (managed live in Firebase Console -> config/pricing) */}
+        {isDiscountCurrentlyActive(pricingConfig) && (
+          <div
+            className="p-3.5 rounded-2xl border flex items-center justify-between gap-3 flex-wrap"
+            style={{
+              backgroundColor: '#10B98118',
+              borderColor: '#10B981',
+            }}
+          >
+            <div className="space-y-0.5">
+              <p className="text-xs font-extrabold text-emerald-700 dark:text-emerald-300">
+                🎉 {pricingConfig.discountLabel || `-${pricingConfig.discountPercent}% Rabatt aktiv`}
+              </p>
+              {pricingConfig.discountEndsAt && (
+                <p className="text-[11px]" style={{ color: 'var(--text-secondary)' }}>
+                  {isDe ? 'Gültig bis:' : 'Valid until:'}{' '}
+                  {new Date(pricingConfig.discountEndsAt).toLocaleDateString()}
+                </p>
+              )}
+            </div>
+            {pricingConfig.discountCode && (
+              <button
+                type="button"
+                onClick={() => setCouponCode(pricingConfig.discountCode)}
+                className="px-3 py-1 rounded-xl text-[11px] font-bold cursor-pointer bg-emerald-600 text-white"
+              >
+                {isDe ? `Code „${pricingConfig.discountCode}“ übernehmen` : `Use code "${pricingConfig.discountCode}"`}
+              </button>
+            )}
+          </div>
+        )}
+
         {/* Subscription Plans */}
         <div className="space-y-2">
-          <h3 className="text-sm font-bold">{isDe ? 'TiLe-Abo Modelle' : 'TiLe Subscription Plans'}</h3>
+          <div className="flex items-center justify-between gap-2">
+            <h3 className="text-sm font-bold">{isDe ? 'TiLe-Abo Modelle' : 'TiLe Subscription Plans'}</h3>
+            {pricingConfig.trialDays > 0 && (
+              <span className="text-[11px] font-semibold" style={{ color: 'var(--primary)' }}>
+                {pricingConfig.trialDays} {isDe ? 'Tage kostenlos testen' : 'days free trial'}
+              </span>
+            )}
+          </div>
           <div className="space-y-2">
             {SUBSCRIPTION_PLANS.map((plan) => {
               const isCurrent =
                 (userProfile?.plan ?? 'FREE') === plan.code ||
                 (!userProfile && plan.code === 'FREE');
+              const priceInfo = formatDynamicPlanPrice(plan.code, pricingConfig, isDe);
               return (
                 <button
                   key={plan.code}
@@ -524,6 +571,11 @@ export function AccountSubscriptionDialog({
                   <div className="space-y-0.5 min-w-0">
                     <div className="flex items-center gap-2">
                       <span className="font-bold text-xs">{plan.title}</span>
+                      {priceInfo.hasDiscount && (
+                        <span className="px-1.5 py-0.5 rounded-full text-[10px] font-bold bg-emerald-500/20 text-emerald-700 dark:text-emerald-300">
+                          -{pricingConfig.discountPercent}%
+                        </span>
+                      )}
                       {isCurrent && (
                         <span
                           className="inline-flex items-center gap-1 px-2 py-0.5 rounded-full text-[10px] font-bold"
@@ -541,9 +593,22 @@ export function AccountSubscriptionDialog({
                       {isDe ? plan.subtitleDe : plan.subtitleEn}
                     </p>
                   </div>
-                  <span className="font-bold text-xs shrink-0" style={{ color: 'var(--primary)' }}>
-                    {plan.priceLabel}
-                  </span>
+                  <div className="text-right shrink-0">
+                    {priceInfo.originalLabel && (
+                      <span
+                        className="block text-[10px] line-through"
+                        style={{ color: 'var(--text-muted)' }}
+                      >
+                        {priceInfo.originalLabel}
+                      </span>
+                    )}
+                    <span
+                      className="font-bold text-xs"
+                      style={{ color: priceInfo.hasDiscount ? '#059669' : 'var(--primary)' }}
+                    >
+                      {priceInfo.currentLabel}
+                    </span>
+                  </div>
                 </button>
               );
             })}

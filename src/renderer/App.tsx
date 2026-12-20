@@ -340,62 +340,77 @@ export function App() {
     [makeBlankDraft]
   );
 
+  const executeSendNow = useCallback(
+    (params: PendingSendState['params'], draftSnapshot: ComposeDraftState) => {
+      window.tileApi
+        .sendEmail(params)
+        .then((res) => {
+          setData(res.data);
+          showToast(
+            language === 'de'
+              ? `Gesendet über ${res.sentVia}`
+              : `Sent via ${res.sentVia}`
+          );
+        })
+        .catch((err) => {
+          showToast(err instanceof Error ? err.message : String(err), true);
+          // Never lose the user's email on send failure — reopen composer with full draft
+          setComposeDraft(draftSnapshot);
+          setComposeOpen(true);
+        });
+    },
+    [language, showToast]
+  );
+
   // Undo-Send countdown effect
   useEffect(() => {
     if (!pendingSend) return;
     if (pendingSend.secondsLeft <= 0) {
       const current = pendingSend;
       setPendingSend(null);
-      window.tileApi
-        .sendEmail(current.params)
-        .then((res) => {
-          setData(res.data);
-          showToast(`Sent (${res.sentVia})`);
-        })
-        .catch((err) => {
-          showToast(err instanceof Error ? err.message : String(err), true);
-        });
+      executeSendNow(current.params, current.draftSnapshot);
       return;
     }
     const timer = window.setTimeout(() => {
       setPendingSend((prev) => (prev ? { ...prev, secondsLeft: prev.secondsLeft - 1 } : null));
     }, 1000);
     return () => window.clearTimeout(timer);
-  }, [pendingSend, showToast]);
+  }, [pendingSend, executeSendNow]);
 
   const handleRequestSend = useCallback(
     (params: PendingSendState['params']) => {
+      const snapshot = makeBlankDraft({
+        fromAccountId: params.accountId,
+        to: params.toList.join(', '),
+        cc: params.ccList.join(', '),
+        subject: params.subject,
+        body: params.plainBody,
+        encryptEnabled: params.encryptEnabled,
+        attachments: params.attachments,
+        existingDraftId: params.existingDraftId,
+      });
+
+      // Flush any previously queued Undo-Send instead of overwriting/dropping it
+      if (pendingSend) {
+        const prev = pendingSend;
+        setPendingSend(null);
+        executeSendNow(prev.params, prev.draftSnapshot);
+      }
+
       const delay = data?.settings.undoSendDelaySeconds ?? 0;
       if (delay <= 0) {
-        window.tileApi
-          .sendEmail(params)
-          .then((res) => {
-            setData(res.data);
-            showToast(`Sent (${res.sentVia})`);
-          })
-          .catch((err) => {
-            showToast(err instanceof Error ? err.message : String(err), true);
-          });
+        executeSendNow(params, snapshot);
         return;
       }
 
       setPendingSend({
         params,
-        draftSnapshot: makeBlankDraft({
-          fromAccountId: params.accountId,
-          to: params.toList.join(', '),
-          cc: params.ccList.join(', '),
-          subject: params.subject,
-          body: params.plainBody,
-          encryptEnabled: params.encryptEnabled,
-          attachments: params.attachments,
-          existingDraftId: params.existingDraftId,
-        }),
+        draftSnapshot: snapshot,
         recipientLabel: params.toList[0] ?? '',
         secondsLeft: delay,
       });
     },
-    [data?.settings.undoSendDelaySeconds, makeBlankDraft, showToast]
+    [data?.settings.undoSendDelaySeconds, makeBlankDraft, pendingSend, executeSendNow]
   );
 
   const selectedEmail = useMemo(
@@ -840,6 +855,7 @@ export function App() {
           open={composeOpen}
           initialDraft={composeDraft}
           accounts={data.accounts}
+          emails={data.emails}
           contacts={data.contacts}
           trustedKeys={data.trustedKeys}
           settings={data.settings}
@@ -917,6 +933,7 @@ export function App() {
           googleAuthConfigured={data.googleAuthConfigured}
           weeklyTokenUsage={data.weeklyTokenUsage}
           cloudSyncLastAt={data.cloudSyncLastAt}
+          pricingConfig={data.pricingConfig}
           onClose={() => setSubscriptionDialogOpen(false)}
           onRefreshData={setData}
           onShowToast={showToast}
@@ -956,6 +973,18 @@ export function App() {
                 recipient: pendingSend.recipientLabel,
               })}
             </span>
+            <button
+              type="button"
+              onClick={() => {
+                const current = pendingSend;
+                setPendingSend(null);
+                executeSendNow(current.params, current.draftSnapshot);
+              }}
+              className="font-bold underline cursor-pointer"
+              style={{ color: 'var(--text)' }}
+            >
+              {language === 'de' ? 'Sofort senden' : 'Send now'}
+            </button>
             <button
               type="button"
               onClick={() => {
