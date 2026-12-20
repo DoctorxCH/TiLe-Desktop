@@ -25,12 +25,12 @@
     "start": "npm run build && electron . --ozone-platform-hint=auto --class=io.github.doctorxch.TiLeDesktop",
     "test": "vitest run",
     "typecheck": "tsc --noEmit && tsc -p tsconfig.electron.json --noEmit",
-    "pack:linux": "npm run build && electron-builder --linux rpm deb AppImage",
-    "pack:rpm": "npm run build && electron-builder --linux rpm",
-    "pack:deb": "npm run build && electron-builder --linux deb",
-    "pack:appimage": "npm run build && electron-builder --linux AppImage",
-    "pack:win": "npm run build && electron-builder --win nsis msi",
-    "pack:mac": "npm run build && electron-builder --mac dmg zip"
+    "pack:linux": "npm run build && electron-builder --linux rpm deb AppImage --publish never",
+    "pack:rpm": "npm run build && electron-builder --linux rpm --publish never",
+    "pack:deb": "npm run build && electron-builder --linux deb --publish never",
+    "pack:appimage": "npm run build && electron-builder --linux AppImage --publish never",
+    "pack:win": "npm run build && electron-builder --win nsis msi --publish never",
+    "pack:mac": "npm run build && electron-builder --mac dmg zip --publish never"
   },
   "dependencies": {
     "dompurify": "^3.2.6",
