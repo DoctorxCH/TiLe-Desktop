@@ -61,6 +61,10 @@ jobs:
         run: npm ci
 
       - name: Package Linux (.rpm, .deb and .AppImage)
+        env:
+          FIREBASE_API_KEY: ${{ secrets.FIREBASE_API_KEY }}
+          GOOGLE_OAUTH_CLIENT_ID: ${{ secrets.GOOGLE_OAUTH_CLIENT_ID }}
+          GOOGLE_OAUTH_CLIENT_SECRET: ${{ secrets.GOOGLE_OAUTH_CLIENT_SECRET }}
         run: npm run pack:linux
 
       - name: Upload Linux artifacts
@@ -89,6 +93,10 @@ jobs:
         run: npm ci
 
       - name: Package Windows (.exe and .msi)
+        env:
+          FIREBASE_API_KEY: ${{ secrets.FIREBASE_API_KEY }}
+          GOOGLE_OAUTH_CLIENT_ID: ${{ secrets.GOOGLE_OAUTH_CLIENT_ID }}
+          GOOGLE_OAUTH_CLIENT_SECRET: ${{ secrets.GOOGLE_OAUTH_CLIENT_SECRET }}
         run: npm run pack:win
 
       - name: Upload Windows artifacts
@@ -118,6 +126,9 @@ jobs:
       - name: Package macOS (.dmg and .zip for Apple Silicon & Intel)
         env:
           CSC_IDENTITY_AUTO_DISCOVERY: false
+          FIREBASE_API_KEY: ${{ secrets.FIREBASE_API_KEY }}
+          GOOGLE_OAUTH_CLIENT_ID: ${{ secrets.GOOGLE_OAUTH_CLIENT_ID }}
+          GOOGLE_OAUTH_CLIENT_SECRET: ${{ secrets.GOOGLE_OAUTH_CLIENT_SECRET }}
         run: npm run pack:mac
 
       - name: Upload macOS artifacts

@@ -1,3 +1,6 @@
+import fs from 'node:fs';
+import path from 'node:path';
+
 /**
  * Public production configuration for TiLe Desktop.
  * Contains ONLY public endpoints and public OAuth PKCE client IDs — NEVER private API secrets.
@@ -13,3 +16,36 @@ export const PRODUCTION_CONFIG = {
   // Public Microsoft Entra OAuth2 PKCE Client ID (no client secret)
   outlookPublicClientId: '3843f50c-1cbe-40b0-9ccb-7881448a7b80',
 } as const;
+
+export interface BundledRuntimeConfig {
+  firebaseApiKey: string;
+  googleOAuthClientId: string;
+  googleOAuthClientSecret: string;
+}
+
+let cachedRuntimeConfig: BundledRuntimeConfig | null = null;
+
+export function getBundledRuntimeConfig(): BundledRuntimeConfig {
+  if (cachedRuntimeConfig) return cachedRuntimeConfig;
+  const fallback: BundledRuntimeConfig = {
+    firebaseApiKey: '',
+    googleOAuthClientId: '',
+    googleOAuthClientSecret: '',
+  };
+  try {
+    const cfgPath = path.join(__dirname, 'runtimeConfig.json');
+    if (fs.existsSync(cfgPath)) {
+      const parsed = JSON.parse(fs.readFileSync(cfgPath, 'utf8')) as Partial<BundledRuntimeConfig>;
+      cachedRuntimeConfig = {
+        firebaseApiKey: (parsed.firebaseApiKey || '').trim(),
+        googleOAuthClientId: (parsed.googleOAuthClientId || '').trim(),
+        googleOAuthClientSecret: (parsed.googleOAuthClientSecret || '').trim(),
+      };
+      return cachedRuntimeConfig;
+    }
+  } catch {
+    // ignore
+  }
+  cachedRuntimeConfig = fallback;
+  return fallback;
+}

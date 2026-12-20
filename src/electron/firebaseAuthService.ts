@@ -11,7 +11,7 @@ import type {
 import type { CryptoManager } from './cryptoManager';
 import type { TileDatabase } from './database';
 import { diagnostics } from './diagnostics';
-import { PRODUCTION_CONFIG } from './appConfig';
+import { getBundledRuntimeConfig, PRODUCTION_CONFIG } from './appConfig';
 
 const DEFAULT_FIREBASE_PROJECT_ID = PRODUCTION_CONFIG.firebaseProjectId;
 const DEFAULT_FIRESTORE_DB_ID = PRODUCTION_CONFIG.firestoreDatabaseId;
@@ -97,7 +97,7 @@ export class FirebaseAuthService {
   }
 
   private getApiKey(): string {
-    return process.env.FIREBASE_API_KEY?.trim() || '';
+    return process.env.FIREBASE_API_KEY?.trim() || getBundledRuntimeConfig().firebaseApiKey || '';
   }
 
   private getProjectId(): string {
@@ -113,11 +113,19 @@ export class FirebaseAuthService {
   }
 
   private getGoogleClientId(): string {
-    return process.env.GOOGLE_OAUTH_CLIENT_ID?.trim() || '';
+    return (
+      process.env.GOOGLE_OAUTH_CLIENT_ID?.trim() ||
+      getBundledRuntimeConfig().googleOAuthClientId ||
+      ''
+    );
   }
 
   private getGoogleClientSecret(): string {
-    return process.env.GOOGLE_OAUTH_CLIENT_SECRET?.trim() || '';
+    return (
+      process.env.GOOGLE_OAUTH_CLIENT_SECRET?.trim() ||
+      getBundledRuntimeConfig().googleOAuthClientSecret ||
+      ''
+    );
   }
 
   isFirebaseConfigured(): boolean {

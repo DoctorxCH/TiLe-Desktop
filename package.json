@@ -20,7 +20,7 @@
   "scripts": {
     "dev": "vite",
     "build:ui": "vite build",
-    "build:electron": "tsc -p tsconfig.electron.json",
+    "build:electron": "tsc -p tsconfig.electron.json && node scripts/write-runtime-config.cjs",
     "build": "npm run build:ui && npm run build:electron",
     "start": "npm run build && electron . --ozone-platform-hint=auto --class=io.github.doctorxch.TiLeDesktop",
     "test": "vitest run",
